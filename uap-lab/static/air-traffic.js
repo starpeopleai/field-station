@@ -79,14 +79,13 @@
    divider.setAttribute('aria-hidden','true');
    divider.style.cssText='grid-column:1 / -1;height:1px;background:currentColor;opacity:.4';
    stack.className='camera-launch-weather';
-   // 1280 × 720 broadcast safe area. Weather sits 25 px higher with a county label.
-   Object.assign(stack.style,{position:'absolute',left:'2.34375%',bottom:'6.25%',zIndex:'3',pointerEvents:'none',textAlign:'left'});
+   Object.assign(stack.style,{position:'absolute',right:'max(2.34375%, env(safe-area-inset-right))',top:'26px',maxWidth:'calc(100% - 32px)',zIndex:'3',pointerEvents:'none',textAlign:'left'});
+   lines.style.minWidth='0';lines.style.whiteSpace='normal';weather.style.whiteSpace='normal';caption.style.whiteSpace='normal';caption.style.overflowWrap='anywhere';
    viewer.append(stack);stack.append(launchBadge,divider,weather);
 
   }
   const showLaunch=data=>{
-   const stack=launchBadge.parentElement;
-   if(stack)stack.style.bottom=viewer.querySelector('#cameraLocation')?.textContent.trim()?'6.25%':'2.78%';
+
    const active=['scheduled','active','pending'].includes(data?.state);
    const unknown=!data?.state || data.state==='unknown';
    symbol.style.display=unknown?'none':'';
@@ -106,6 +105,28 @@
   const rf=document.querySelector('#rfOverlay');
   const column=document.createElement('div');column.id='liveTelemetry';viewer.append(column);if(rf)column.append(rf);column.append(panel);
   if(rf){const controls=document.createElement('div');controls.className='rf-overlay rf-controls-column';viewer.append(controls);const placeControls=()=>{const header=document.querySelector('.station-header');const divider=document.querySelector('.station-page-title');if(divider)controls.style.width=Math.max(140,divider.getBoundingClientRect().left-controls.getBoundingClientRect().left)+'px';controls.style.top=Math.max(12,Math.max(header?.getBoundingClientRect().bottom||48,window.innerWidth<=600?(document.querySelector('#liveStatus')?.getBoundingClientRect().bottom||0):0)-viewer.getBoundingClientRect().top+12)+'px';};placeControls();const header=document.querySelector('.station-header');if(header){const observer=new ResizeObserver(placeControls);observer.observe(header);const brand=header.querySelector('.station-brand');if(brand)observer.observe(brand);}document.fonts?.ready.then(placeControls);window.addEventListener('resize',placeControls);const groupControls=()=>{for(const child of [...rf.children])if(child!==controls&&!child.matches('.rf-heading,canvas'))controls.append(child);};groupControls();new MutationObserver(groupControls).observe(rf,{childList:true});}
+  const contextStack=viewer.querySelector('.camera-launch-weather');
+  if(contextStack){
+   const obstacles=[document.querySelector('.station-header'),viewer.querySelector('.rf-controls-column'),document.querySelector('#liveStatus')].filter(Boolean);
+   const placeContext=()=>{
+    const frame=viewer.getBoundingClientRect();
+    const controls=viewer.querySelector('.rf-controls-column')?.getBoundingClientRect();
+    const available=controls?frame.right-controls.right-parseFloat(getComputedStyle(contextStack).right)-14:0;
+    contextStack.style.maxWidth=frame.width<=600 && available>=128?Math.floor(available)+'px':'calc(100% - 32px)';
+    contextStack.style.gridTemplateColumns='18px minmax(0,1fr)';
+    contextStack.style.whiteSpace='normal';
+    const box=contextStack.getBoundingClientRect();
+    let top=26;
+    for(const element of obstacles){
+     const r=element.getBoundingClientRect();
+     if(r.width && r.height && r.left<box.right+8 && r.right>box.left-8)top=Math.max(top,r.bottom-frame.top+10);
+    }
+    contextStack.style.top=Math.ceil(top)+'px';
+   };
+   const observer=new ResizeObserver(placeContext);
+   for(const element of [viewer,contextStack,...obstacles])observer.observe(element);
+   window.addEventListener('resize',placeContext);placeContext();
+  }
   function ink(){const color=rf?.style.color||'#fff';panel.style.color=color;const context=viewer.querySelector('.camera-launch-weather');if(context)context.style.color=color;const controls=viewer.querySelector('.rf-controls-column');if(controls)controls.style.color=color;draw();}
   if(rf)new MutationObserver(ink).observe(rf,{attributes:true,attributeFilter:['style']});
   const radians=n=>n*Math.PI/180;

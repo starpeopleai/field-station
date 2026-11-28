@@ -114,12 +114,34 @@ class SpectrumOverlay:
   text(0,50,'Both receivers live' if all(fresh) else 'One receiver reconnecting' if any(fresh) else 'Waiting for receivers')
   return panel.resize((WIDTH,HEIGHT),Image.Resampling.LANCZOS)
 
+def launch_icon(state,ink):
+ # Match the weather symbols' 24-unit grid and 1.7-unit outline.
+ image=Image.new('RGBA',(96,96))
+ draw=ImageDraw.Draw(image)
+ draw.ellipse((6,6,90,90),outline=ink,width=7)
+ def stroke(points):
+  draw.line([(round(4*x),round(4*y)) for x,y in points],fill=ink,width=7,joint='curve')
+ # Upright silhouette with one open porthole and a detached exhaust flame.
+ draw.polygon([(48,17),(55,26),(59,36),(59,46),(68,57),(68,65),
+               (55,59),(54,62),(42,62),(41,59),(28,65),(28,57),
+               (37,46),(37,36),(41,26)],fill=ink)
+ draw.ellipse((43,32,53,42),fill=(0,0,0,0))
+ draw.polygon([(42,67),(54,67),(48,79)],fill=ink)
+ if state=='idle':
+  stroke([(5,5),(19,19)])
+ return image.resize((22,22),Image.Resampling.LANCZOS)
+
 class OverlayPipe:
  def __init__(self,rf_path,preview_url=None,camera=None,tags_url='http://127.0.0.1:8091/api/live/status'):
   from broadcast_air_traffic import AircraftOverlay
   from broadcast_tags import TagOverlay
   from broadcast_watermark import Watermark
   self.tags_url=tags_url;self.tags={};self.tag_renderer=TagOverlay();self.watermark=Watermark()
+  from launch_indicator import current
+  self.launch_status=current
+  self.launch_icons={(state,ink):launch_icon(state,ink)
+                     for state in ('idle','active')
+                     for ink in ((155,201,140,255),(17,17,17,255),(255,255,255,255))}
   self.aircraft=AircraftOverlay(Path(rf_path).parent.parent)
   self.camera=camera;self.rf_path=Path(rf_path);self.preview_url=preview_url;self.stop=threading.Event();self.renderer=SpectrumOverlay();self.frame=self.compose(self.renderer.render({}),True).tobytes();self.reader,self.writer=os.pipe()
  def compose(self,rf,standby=False,frame=None):
@@ -130,6 +152,36 @@ class OverlayPipe:
   if standby:ImageDraw.Draw(canvas).rectangle((LEFT-10,OUTPUT_HEIGHT-BOTTOM-HEIGHT-10,LEFT+WIDTH+10,OUTPUT_HEIGHT-BOTTOM+10),fill=(8,19,13,242),outline=(155,201,140,255),width=1)
   canvas.alpha_composite(rf,(LEFT,OUTPUT_HEIGHT-BOTTOM-HEIGHT))
   ink=(155,201,140,255) if standby else ((17,17,17,255) if self.renderer.bright else (255,255,255,255))
+  location=self.watermark.location
+  launch=self.launch_status(self.aircraft.config)
+  active=launch['state'] in ('scheduled','active','pending')
+  place=(launch.get('place') or launch.get('country')) if active else ''
+  caption=' in '.join(filter(None,(launch['text'],place)))
+  font=location.font
+  draw=ImageDraw.Draw(canvas)
+  lines=['']
+  for word in caption.split():
+   candidate=(lines[-1]+' '+word).strip()
+   if lines[-1] and draw.textlength(candidate,font=font)>480:lines.append(word)
+   else:lines[-1]=candidate
+  miles=launch.get('distance_miles') if active else None
+  if miles is not None:lines.append(f"{miles:,} {'mile' if miles==1 else 'miles'} from your location")
+  weather=location.weather_text or 'Weather unavailable'
+  right=canvas.width-30
+  text_x=right-math.ceil(max(draw.textlength(line,font=font) for line in [*lines,weather]))
+  icon_x=text_x-31
+  top=26;launch_height=max(22,15*len(lines))
+  for i,line in enumerate(lines):
+   draw.text((text_x,top+launch_height/2+(i-(len(lines)-1)/2)*15),line,font=font,anchor='lm',fill=ink)
+  icon_y=top+(launch_height-22)//2
+  if launch['state']=='unknown':draw.bitmap((icon_x,icon_y),location.icons[-1],fill=ink)
+  else:canvas.alpha_composite(self.launch_icons[('active' if active else 'idle',ink)],(icon_x,icon_y))
+  divider=top+launch_height+4
+  draw.line((icon_x,divider,right,divider),fill=(*ink[:3],100),width=1)
+  weather_y=divider+5
+  mask=location.icons[location.icon_index] if location.weather_text else location.icons[-1]
+  draw.bitmap((icon_x,weather_y),mask,fill=ink)
+  draw.text((text_x,weather_y+11),weather,font=font,anchor='lm',fill=ink)
   return canvas
  def poll_tags(self):
   while not self.stop.is_set():
