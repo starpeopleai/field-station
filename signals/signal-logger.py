@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
+from PIL import Image
 from collections import deque
 import json
 import math
@@ -96,7 +98,39 @@ class SweepWaterfall:
         self.width, self.bins = width, bins
         self.stamp = None
         self.rows = deque(maxlen=120)
+        self.restore_pending = True
+        self.display_rows = deque(maxlen=576)
+        self.slot = None
         self.pixels = bytearray(bins)
+
+    def start_display_slot(self, slot):
+        if self.slot is not None:
+            row = bytearray(self.bins)
+            for i, count in enumerate(self.counts):
+                if count:
+                    db = 10 * math.log10(self.energy[i] / count)
+                    row[i] = 1 + round(254 * max(0, min(1, (db + 80) / 40)))
+            self.display_rows.append((self.slot, bytes(row)))
+        self.slot = slot
+        self.energy = [0.0] * self.bins
+        self.counts = [0] * self.bins
+
+    def display_image(self):
+        if not self.display_rows:
+            return None
+        end = self.display_rows[-1][0]
+        # Extra rows cover playback latency while showing a full 60-second window.
+        image = Image.new('L', (self.bins + 1, 576))
+        for slot, pixels in reversed(self.display_rows):
+            y = end - slot
+            if y >= image.height:
+                break
+            if y >= 0:
+                image.paste(Image.frombytes('L', (self.bins, 1), pixels), (1, y))
+                image.putpixel((0, y), 255)
+        encoded = io.BytesIO()
+        image.save(encoded, format='PNG', compress_level=1)
+        return dict(end_slot=end, fps=9, png=base64.b64encode(encoded.getvalue()).decode('ascii'))
 
     def add(self, stamp, low, width, powers):
         if width != self.width:
@@ -104,21 +138,52 @@ class SweepWaterfall:
             self.bins = math.ceil((self.high - self.low) / width)
             self.stamp = None
             self.rows.clear()
+            self.slot = None
+            self.display_rows.clear()
         if stamp != self.stamp:
             if self.stamp is not None and any(self.pixels):
                 self.rows.append([self.stamp, base64.b64encode(self.pixels).decode('ascii')])
+            slot = math.floor(datetime.fromisoformat(stamp).timestamp() * 9)
+            if slot != self.slot:
+                self.start_display_slot(slot)
             self.stamp = stamp
             self.pixels = bytearray(self.bins)
         for offset, value in enumerate(powers):
-            i = (low + offset * width + width // 2 - self.low) // self.width
-            if self.low <= low + offset * width + width // 2 < self.high:
+            i = math.floor((low + (offset + 0.5) * width - self.low) / self.width)
+            if self.low <= low + (offset + 0.5) * width < self.high:
+                self.energy[i] += 10 ** (value / 10)
+                self.counts[i] += 1
                 self.pixels[i] = 1 + round(254 * max(0, min(1, (value + 80) / 40)))
+
+    def restore_display(self, path, now):
+        # Carry the previous minute through a receiver restart on the same band.
+        try:
+            previous = json.loads(path.read_text())
+            display = previous['display']
+            end = display['end_slot']
+            if previous['low_hz'] != self.low or previous['bin_width_hz'] != self.width or not 0 <= now - end / 9 < 64:
+                return
+            with Image.open(io.BytesIO(base64.b64decode(display['png']))) as image:
+                if image.size != (self.bins + 1, 576):
+                    return
+                earliest = self.display_rows[0][0] if self.display_rows else self.slot
+                for y in range(image.height):
+                    slot = end - y
+                    if slot < earliest and image.getpixel((0,y)):
+                        self.display_rows.appendleft((slot, image.crop((1,y,image.width,y+1)).tobytes()))
+                    if len(self.display_rows) == self.display_rows.maxlen:
+                        break
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
 
     def publish(self, directory, timestamp):
         if self.rows:
+            if self.restore_pending:
+                self.restore_pending = False
+                self.restore_display(directory / 'waterfall.json', timestamp)
             path = directory / 'waterfall.tmp'
             path.write_text(json.dumps(dict(timestamp=timestamp, low_hz=self.low,
-                bin_width_hz=self.width, bins=self.bins, rows=list(self.rows)), separators=(',', ':')))
+                bin_width_hz=self.width, bins=self.bins, rows=list(self.rows), display=self.display_image()), separators=(',', ':')))
             path.replace(directory / 'waterfall.json')
 
 
@@ -249,7 +314,7 @@ class Logger:
                 continue
             expected = max(0, (row_high - row_low) // row_width)
             if self.waterfall:
-                self.waterfall.add(fields[0]+' '+fields[1], row_low, row_width, powers[:expected])
+                self.waterfall.add(fields[0]+' '+fields[1], row_low, float(fields[4]), powers[:expected])
             self.accumulator.add(row_low, row_width, powers[:expected])
             self.live.add(row_low, row_width, powers[:expected])
             if time.monotonic() >= self.live_deadline:
