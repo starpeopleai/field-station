@@ -55,7 +55,8 @@ class SpectrumOverlay:
      if self.waterfall_floor is None:self.waterfall_floor=median(measured)-3
      opacity=[]
      for x in range(min(840,len(values))):
-      v=values[x*len(values)//min(840,len(values))]
+      width=min(840,len(values))
+      v=max((v for v in values[x*len(values)//width:(x+1)*len(values)//width] if finite(v)),default=None)
       strength=max(0,min(1,(v-self.waterfall_floor)/24)) if finite(v) else 0
       opacity.append(round(255*strength))
      strip=Image.new('L',(len(opacity),1));strip.putdata(opacity)
@@ -99,10 +100,10 @@ class SpectrumOverlay:
     peak=max(bins);points.append((x,top+377-max(0,min(1,(peak-low)/(high-low)))*335))
    if len(points)>1:draw.line(points,fill=ink,width=2)
    text(840,top+403,f'{low:.1f} dB',right=True)
-   if role=='wide' and span[0]<=1590e6<1610e6<=span[1]:
-    left=(1590e6-span[0])/(span[1]-span[0])*840;right=(1610e6-span[0])/(span[1]-span[0])*840;center=(left+right)/2;label_x=max(0,min(center+20,580))
+   if role=='wide' and span[0]<=1525e6<1660e6<=span[1]:
+    left=(1525e6-span[0])/(span[1]-span[0])*840;right=(1660e6-span[0])/(span[1]-span[0])*840;center=(left+right)/2;label_x=max(0,min(center+20,580))
     draw.rectangle((left,top+42,right,top+377),fill=(*ink[:3],46 if self.bright else 77),outline=ink,width=1)
-    draw.line([(center,top+42),(center,top+32),(label_x-4,top+22)],fill=ink,width=1);text(label_x,top+2,'1590–1610 MHz')
+    draw.line([(center,top+42),(center,top+32),(label_x-4,top+22)],fill=ink,width=1);text(label_x,top+2,'1525–1660 MHz')
    if not current:text(0,top+403,('Last reading '+str(int(age))+'s ago' if age is not None else 'No timestamp')+' · reconnecting')
   text(0,0,'RF spectrum',self.font)
   text(0,50,'Both receivers live' if all(fresh) else 'One receiver reconnecting' if any(fresh) else 'Waiting for receivers')

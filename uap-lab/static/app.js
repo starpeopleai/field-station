@@ -197,15 +197,15 @@ function rfPalette(){
  return rfBright?{ink:'#111111'}:{ink:'#ffffff'};
 }
 function paintRFContext(ctx,range,plotWidth,plotHeight=80){
- const low=1590000000,high=1610000000,span=range[1]-range[0];
+ const low=1525000000,high=1660000000,span=range[1]-range[0];
  if(span<=0||low<range[0]||high>range[1])return;
  const left=(low-range[0])/span*plotWidth,right=(high-range[0])/span*plotWidth,center=(left+right)/2;
  ctx.save();
- // Preserve the true 20 MHz width; a labeled callout makes the small band visible.
+ // Preserve the true narrow-receiver width; a labeled callout makes the small band visible.
  ctx.fillStyle=rfBright?'rgba(17,17,17,.18)':'rgba(255,255,255,.3)';ctx.fillRect(left,35,right-left,plotHeight);
  ctx.strokeStyle=rfPalette().ink;ctx.lineWidth=1;
  ctx.strokeRect(left,35,right-left,plotHeight);
- const label='1590–1610 MHz',labelX=Math.max(0,Math.min(center+16,plotWidth-140));
+ const label='1525–1660 MHz',labelX=Math.max(0,Math.min(center+16,plotWidth-140));
  ctx.font='18px "IBM Plex Mono", monospace';ctx.fillStyle=ctx.strokeStyle;
  ctx.beginPath();ctx.moveTo(center,35);ctx.lineTo(center,27);ctx.lineTo(labelX-4,17);ctx.stroke();
  ctx.fillText(label,labelX,22);
@@ -234,7 +234,12 @@ function paintNarrowWaterfall(ctx,data,w,h,ink){
  const bins=values.filter(Number.isFinite).sort((a,b)=>a-b);
  if(bins.length && stamp<=now && now-stamp<5){
   if(history.floor===null)history.floor=bins[Math.floor(bins.length/2)]-3;
-  history.rows.set(stamp,values);
+  const width=Math.min(w,values.length);
+  const peaks=Array.from({length:width},(_,x)=>{
+   const bins=values.slice(Math.floor(x*values.length/width),Math.floor((x+1)*values.length/width)).filter(Number.isFinite);
+   return bins.length?Math.max(...bins):null;
+  });
+  history.rows.set(stamp,peaks);
  }
  const layer=document.createElement('canvas');
  layer.width=Math.min(w,values.length||1);layer.height=60;
@@ -243,7 +248,7 @@ function paintNarrowWaterfall(ctx,data,w,h,ink){
  for(let y=0;y<60;y++){
   const row=history.rows.get(now-y);
   for(let x=0;x<layer.width;x++){
-   const v=row?.[Math.floor(x*values.length/layer.width)];
+   const v=row?.[Math.floor(x*row.length/layer.width)];
    const strength=Number.isFinite(v)?Math.max(0,Math.min(1,(v-history.floor)/24)):0;
    const k=(y*layer.width+x)*4;
    pixels.data.set(rgb,k);
