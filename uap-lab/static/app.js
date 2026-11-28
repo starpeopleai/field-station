@@ -308,10 +308,6 @@ function drawTimedWaterfall(ctx,batch,w,h,ink,range){
    lc.putImageData(pixels,0,0);view.colored=layer;view.tint=ink;
   }
   const now=view.anchor+performance.now()/1000, start=view.stamps?0:view.end-Math.floor((now-2.2)*9);
-  if(view.stamps){
-   ctx.save();ctx.fillStyle=ink==='#111111'?'rgba(255,255,255,0.78)':'rgba(0,0,0,0.78)';
-   ctx.fillRect(6,35,w-6,height);ctx.restore();
-  }
   ctx.imageSmoothingEnabled=true;
   ctx.drawImage(view.colored,1,start,width,lines,6,35,w-6,height);
   ctx.drawImage(view.colored,0,start,1,lines,0,35,3,height);

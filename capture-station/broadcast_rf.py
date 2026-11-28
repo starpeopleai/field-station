@@ -63,10 +63,6 @@ class SpectrumOverlay:
   plot=alpha.transform(size,Image.Transform.EXTENT,(0,start,230,start+213),Image.Resampling.NEAREST)
   if start<0:ImageDraw.Draw(plot).rectangle((0,0,1,min(size[1],math.ceil(-start*size[1]/213))-1),fill=180)
   tinted=Image.new('RGBA',size,ink);tinted.putalpha(plot)
-  if getattr(self,'scan_stamps',None):
-   backing=Image.new('RGBA',size,(255,255,255,199) if ink[:3]==(17,17,17) else (0,0,0,199))
-   backing.alpha_composite(tinted)
-   return backing
   return tinted
  def render(self,data,frame=None,now=None,standby=False,defer_sweep=False):
   self.active_sweep=None
