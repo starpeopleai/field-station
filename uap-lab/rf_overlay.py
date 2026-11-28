@@ -11,4 +11,10 @@ def snapshot(path=None):
         row=data.get('receivers',{}).get(role)
         if not isinstance(row,dict):continue
         receivers[role]={key:row.get(key) for key in ('timestamp','range_hz','average_db','average_power_db','maximum_db')}
+    if 'narrow' in receivers:
+        try:
+            sweeps=json.loads((path.parent/'narrow'/'waterfall.json').read_text())
+            if 0 <= time.time()-sweeps['timestamp'] < 5 and sweeps['low_hz']==receivers['narrow']['range_hz'][0]:
+                receivers['narrow']['sweeps']=sweeps
+        except (OSError,ValueError,KeyError,TypeError):pass
     return dict(receivers=receivers,available=bool(receivers),server_epoch=time.time(),local_hour=time.localtime().tm_hour)
