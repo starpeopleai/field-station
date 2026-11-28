@@ -66,3 +66,13 @@
  #liveViewer>.rf-controls-column{left:10px;width:180px;max-width:calc(100% - 20px)}
  #liveTelemetry>.rf-overlay{width:min(376px,calc(100vw - 20px));grid-template-rows:50px 200px;column-gap:16px}
 }
+
+#rfNarrow[role=button]{cursor:zoom-in}
+.expanded-waterfall[hidden]{display:none}
+#liveViewer>.expanded-waterfall{position:absolute;inset:0;margin:0;border:0;border-radius:0;z-index:6;box-sizing:border-box;padding:76px clamp(12px,2.4vw,32px) 20px;display:flex;flex-direction:column;gap:8px;font:12px "IBM Plex Mono",monospace;background:transparent}
+#liveViewer>.expanded-waterfall[hidden]{display:none}
+.expanded-waterfall canvas{width:100%;min-height:0;flex:1;contain:size}
+.waterfall-toolbar{display:flex;justify-content:space-between;align-items:center}
+.waterfall-toolbar button,.waterfall-toolbar select{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:3px;padding:5px 8px}
+.waterfall-toolbar select option{color:#111;background:white}
+#liveViewer.waterfall-expanded :is(#liveTelemetry,.camera-launch-weather,.rf-controls-column,#liveStatus){visibility:hidden}

@@ -176,7 +176,7 @@ let rfPolling=false,rfLocalHour=null;
 let rfBright=false,rfSampleTime=0,rfSampleCanvas=null;
 let rfLast={},rfServerEpoch=null,rfServerReceived=0;
 function rfNow(){return rfServerEpoch===null?Date.now()/1000:rfServerEpoch+(performance.now()-rfServerReceived)/1000}
-function renderRF(disconnected=false){const a=paintRF('rfNarrow',rfLast.narrow),b=paintRF('rfWide',rfLast.wide);$('rfStatus').textContent=disconnected?'Connection interrupted · retrying':a&&b?'Both receivers live':a||b?'One receiver reconnecting':'Waiting for receivers'}
+function renderRF(disconnected=false){const a=paintRF('rfNarrow',rfLast.narrow),b=paintRF('rfWide',rfLast.wide);$('rfStatus').textContent=disconnected?'Connection interrupted · retrying':a&&b?'Both receivers live':a||b?'One receiver reconnecting':'Waiting for receivers';drawExpandedWaterfall()}
 function rfPalette(){
  if(!$('noSignalCard').hidden)return {ink:'#9bc98c'};
  // Sample only the camera pixels behind the overlay, never the graph itself.
@@ -223,45 +223,76 @@ function rfDisplayScale(id,values,now,fresh=true){
  const scale={low:previous?Math.min(low,previous.low+(low-previous.low)*alpha):low,high:previous?Math.max(high,previous.high+(high-previous.high)*alpha):high,time:now};
  rfDisplayScales.set(id,scale);return scale;
 }
-// One real sweep per second. Empty seconds and unmeasured frequencies stay dark.
-let narrowHistory = {range:'', rows:new Map(), floor:null};
-function paintNarrowWaterfall(ctx,data,w,h,ink){
- const now=Math.floor(rfNow()),stamp=Math.floor(data.timestamp),range=data.range_hz.join('/');
- const values=data.maximum_db?.length ? data.maximum_db : data.average_db;
- if(range!==narrowHistory.range)narrowHistory={range,rows:new Map(),floor:null};
+// Preserve both measurements at receiver resolution so switching views retains the minute.
+let narrowHistory={range:'',start:Infinity,rows:new Map()};
+let narrowMeasure='average_db', expandedWaterfall=null;
+function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
+ const now=Math.floor(rfNow()), stamp=Math.floor(data.timestamp), range=data.range_hz.join('/');
+ if(range!==narrowHistory.range)narrowHistory={range,start:Infinity,rows:new Map()};
  const history=narrowHistory;
  for(const t of history.rows.keys())if(t<=now-60)history.rows.delete(t);
- const bins=values.filter(Number.isFinite).sort((a,b)=>a-b);
- if(bins.length && stamp<=now && now-stamp<5){
-  if(history.floor===null)history.floor=bins[Math.floor(bins.length/2)]+3;
-  const width=Math.min(w,values.length);
-  const peaks=Array.from({length:width},(_,x)=>{
-   const bins=values.slice(Math.floor(x*values.length/width),Math.floor((x+1)*values.length/width)).filter(Number.isFinite);
-   return bins.length?Math.max(...bins):null;
-  });
-  history.rows.set(stamp,peaks);
+ if(Number.isFinite(stamp)&&stamp<=now&&now-stamp<5){
+  history.start=Math.min(history.start,stamp);
+  history.rows.set(stamp,data);
  }
- const layer=document.createElement('canvas');
- layer.width=Math.min(w,values.length||1);layer.height=60;
+ const width=Math.min(w,Math.max(1,data.average_db?.length||data.maximum_db?.length||1));
+ const layer=document.createElement('canvas');layer.width=width;layer.height=60;
+ const lc=layer.getContext('2d'),pixels=lc.createImageData(width,60);
  const rgb=[1,3,5].map(start=>parseInt(ink.slice(start,start+2),16));
- const lc=layer.getContext('2d'),pixels=lc.createImageData(layer.width,60);
+ const gutter=expanded?9:12,top=35,height=h-68;
+ ctx.fillStyle=ink;
  for(let y=0;y<60;y++){
-  const row=history.rows.get(now-y);
-  for(let x=0;x<layer.width;x++){
-   const v=row?.[Math.floor(x*row.length/layer.width)];
-   const strength=Number.isFinite(v)?Math.max(0,Math.min(1,(v-history.floor)/24)):0;
-   const k=(y*layer.width+x)*4;
-   pixels.data.set(rgb,k);
-   pixels.data[k+3]=Math.round(255*Math.pow(strength,1.65));
+  const t=now-y,row=history.rows.get(t)?.[narrowMeasure];
+  if(!row?.length||!row.some(Number.isFinite)){
+   if(t>=history.start)ctx.fillRect(0,top+y*height/60,gutter*.6,Math.max(1,height/60*.7));
+   continue;
+  }
+  for(let x=0;x<width;x++){
+   // Preserve the strongest frequency bin within each column, for either statistic.
+   let value=-Infinity;
+   for(let i=Math.floor(x*row.length/width);i<Math.max(Math.floor(x*row.length/width)+1,Math.floor((x+1)*row.length/width));i++){
+    if(Number.isFinite(row[i]))value=Math.max(value,row[i]);
+   }
+   const k=(y*width+x)*4;
+   pixels.data.set(rgb,k);pixels.data[k+3]=255*Math.max(0,Math.min(1,(value+80)/40));
   }
  }
  lc.putImageData(pixels,0,0);ctx.imageSmoothingEnabled=false;
- ctx.drawImage(layer,0,35,w,h-68);ctx.fillStyle=ink;
- ctx.save();ctx.globalAlpha=.35;for(const y of [35,(35+h-33)/2,h-33])ctx.fillRect(0,y,w,1);ctx.restore();
- ctx.fillText(data.range_hz.map(hz=>(hz/1e6).toFixed(0)).join('–')+' MHz',0,22);
+ ctx.drawImage(layer,gutter,top,w-gutter,height);
+ ctx.save();ctx.globalAlpha=.35;for(const y of [top,top+height/2,top+height])ctx.fillRect(gutter,y,w-gutter,1);ctx.restore();
+ ctx.fillText(data.range_hz.map(hz=>(hz/1e6).toFixed(0)).join('–')+' MHz',gutter,22);
  ctx.textAlign='right';ctx.fillText('Now',w,22);ctx.fillText('−60 s',w,h-8);ctx.textAlign='left';
- if(now-stamp>=5)ctx.fillText('Receiver stale',0,h-8);
+ ctx.fillText(now-stamp>=5?'Receiver stale':narrowMeasure==='average_db'?'Average':'Peak',gutter,h-8);
  return now-stamp<5;
+}
+function drawExpandedWaterfall(){
+ if(!expandedWaterfall||expandedWaterfall.hidden)return;
+ const c=expandedWaterfall.querySelector('canvas'),ctx=c.getContext('2d');
+ c.width=Math.max(1,Math.round(c.clientWidth));c.height=Math.max(100,Math.round(c.clientHeight));
+ const ink=rfPalette().ink;expandedWaterfall.style.color=ink;
+ ctx.fillStyle=ink;ctx.font='13px "IBM Plex Mono", monospace';
+ if(rfLast.narrow?.range_hz)paintNarrowWaterfall(ctx,rfLast.narrow,c.width,c.height,ink,true);
+ else ctx.fillText('Waiting for receiver',10,24);
+}
+if(window.FIELD_PUBLIC_READ_ONLY!==true && $('rfNarrow') && $('liveViewer')){
+ const trigger=$('rfNarrow'),viewer=$('liveViewer');
+ trigger.tabIndex=0;trigger.setAttribute('role','button');trigger.setAttribute('aria-label','Expand L-band waterfall');
+ trigger.setAttribute('aria-expanded','false');trigger.title='Expand L-band waterfall';
+ const panel=document.createElement('section');panel.className='expanded-waterfall';panel.id='expandedWaterfall';panel.hidden=true;
+ panel.setAttribute('aria-label','Expanded L-band waterfall');trigger.setAttribute('aria-controls',panel.id);
+ panel.innerHTML='<div class="waterfall-toolbar"><label>Power <select aria-label="Waterfall power"><option value="average_db">Average</option><option value="maximum_db">Peak</option></select></label><button type="button">Close</button></div><canvas aria-label="Sixty seconds of L-band signal power"></canvas><small>−80 to −40 dB · Left-edge marks indicate missing data</small>';
+ viewer.append(panel);expandedWaterfall=panel;
+ const close=panel.querySelector('button'),select=panel.querySelector('select');
+ function toggle(open){
+  panel.hidden=!open;viewer.classList.toggle('waterfall-expanded',open);trigger.setAttribute('aria-expanded',String(open));
+  if(open){drawExpandedWaterfall();close.focus();}else trigger.focus();
+ }
+ trigger.onclick=()=>toggle(true);
+ trigger.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();toggle(true);}};
+ close.onclick=()=>toggle(false);
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden)toggle(false);});
+ select.onchange=()=>{narrowMeasure=select.value;renderRF();};
+ new ResizeObserver(drawExpandedWaterfall).observe(panel);
 }
 function paintRF(id,data){const palette=rfPalette();for(const id of ['rfOverlay','sessionLabel','sessionStatus'])$(id).style.color=palette.ink;$('rfOverlay').style.background='transparent';const canvas=$(id);if(canvas.closest('#liveTelemetry')){const target=Math.max(140,Math.round(canvas.clientHeight/Math.max(1,canvas.clientWidth)*canvas.width));if(canvas.height!==target)canvas.height=target;}const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,plotBottom=h-33,plotHeight=plotBottom-35;ctx.clearRect(0,0,w,h);ctx.font='20px "IBM Plex Mono", monospace';ctx.fillStyle=palette.ink;const range=data?.range_hz,values=data?.maximum_db||data?.average_db;const age=Math.max(0,rfNow()-(data?.timestamp||0)),fresh=age<5;if(!range||!Array.isArray(values)){ctx.fillText((id==='rfNarrow'?'Narrow band':'Wide band')+' · waiting for receiver',0,70);return false}if(id==='rfNarrow'&&values.length)return paintNarrowWaterfall(ctx,data,w,h,palette.ink);ctx.fillText((range[0]/1e6).toFixed(0)+'–'+(range[1]/1e6).toFixed(0)+' MHz',0,22);ctx.textAlign='right';const displayed=[];for(let x=0;x<w;x++){let peak=-Infinity;for(let i=Math.floor(x*values.length/w);i<Math.max(Math.floor(x*values.length/w)+1,Math.floor((x+1)*values.length/w));i++)if(typeof values[i]==='number'&&Number.isFinite(values[i]))peak=Math.max(peak,values[i]);if(Number.isFinite(peak))displayed.push(peak);}const axis=rfDisplayScale(id,displayed,performance.now()/1000,fresh);ctx.fillText(axis.high.toFixed(1)+' dB',w,22);ctx.fillText(axis.low.toFixed(1)+' dB',w,h-8);ctx.textAlign='left';ctx.strokeStyle=palette.ink;ctx.lineWidth=2;for(const y of [35,(35+plotBottom)/2,plotBottom]){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}ctx.strokeStyle=palette.ink;ctx.lineWidth=2;ctx.beginPath();let pen=false;const plotWidth=w;for(let x=0;x<plotWidth;x++){const start=Math.floor(x*values.length/plotWidth),end=Math.max(start+1,Math.floor((x+1)*values.length/plotWidth));let peak=-Infinity;for(let i=start;i<end;i++){const v=values[i];if(typeof v==='number'&&Number.isFinite(v))peak=Math.max(peak,v)}if(!Number.isFinite(peak)){pen=false;continue}const y=plotBottom-Math.max(0,Math.min(1,(peak-axis.low)/(axis.high-axis.low)))*plotHeight;if(pen)ctx.lineTo(x,y);else{ctx.moveTo(x,y);pen=true}}ctx.stroke();if(id==='rfWide')paintRFContext(ctx,range,plotWidth,plotHeight);if(!fresh){ctx.fillStyle=palette.ink;ctx.fillText('Last reading '+Math.floor(age)+'s ago · reconnecting',0,h-8)}return fresh}
 async function pollRF(){if(mode!=='live'||rfPolling)return;rfPolling=true;try{const data=await api('/api/live/rf',undefined,window.FIELD_PUBLIC_READ_ONLY===true?45000:4000);if(Number.isInteger(data.local_hour))rfLocalHour=data.local_hour;if(Number.isFinite(data.server_epoch)){rfServerEpoch=data.server_epoch;rfServerReceived=performance.now()}for(const role of ['narrow','wide'])if(data.receivers?.[role])rfLast[role]=data.receivers[role];renderRF()}catch{renderRF(true)}finally{rfPolling=false}}
