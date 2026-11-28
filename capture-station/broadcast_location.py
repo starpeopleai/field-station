@@ -40,9 +40,3 @@ class LocationOverlay:
         ink=ink or ((155,201,140,255) if standby else (255,255,255,255))
         if self.label:
             draw.text((x,y),self.label,font=self.font,anchor='lb',fill=ink)
-        if self.weather_text:
-            bottom=y-25 if self.label else y
-            bounds=draw.textbbox((x+26,bottom),self.weather_text,font=self.font,anchor='lb')
-            top=round((bounds[1]+bounds[3]-22)/2)
-            draw.bitmap((x,top),self.icons[self.icon_index],fill=ink)
-            draw.text((x+26,bottom),self.weather_text,font=self.font,anchor='lb',fill=ink)
