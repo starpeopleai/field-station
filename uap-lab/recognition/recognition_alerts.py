@@ -80,6 +80,7 @@ def render_screenshot(frame,bounds,path):
 class AlertOutbox:
  def __init__(self,root,not_before=0):
   self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True);self.not_before=not_before;self.groups=[]
+  self.satellite_checks={}
   p=self.root/'producer-state.json';self.state=json.loads(p.read_text()) if p.exists() else {};self.groups=self.state.get('groups',[]);self.watermark=self.state.get('watermark',{});self.saved_at=0
   # Recover publication that completed immediately before a state-checkpoint crash.
   for g in self.groups:
@@ -98,10 +99,23 @@ class AlertOutbox:
   if self.watermark.get('generation')==generation and row['sequence']<=self.watermark.get('sequence',-1):return 0
   self.watermark=dict(generation=generation,sequence=row['sequence'])
   pts=row['pts_seconds'];self.groups=[g for g in self.groups if g['generation']==generation and 0<=pts-g['last']<=(10 if g.get('notified') else 1)]
+  self.satellite_checks={k:v for k,v in self.satellite_checks.items() if k[0]==generation and 0<=pts-v[0].start<=4}
   used=set();queued=0;changed=False
   for i in indices:
    obs=row['observations'][i]
    if obs.get('suggested_label') not in ('anomalous','not_anomalous'):continue
+   identity=(generation,obs.get('proposed_track_id'))
+   frame=row.get('alert_frame')
+   pending=self.satellite_checks.get(identity)
+   if pending and frame is not None:
+    check,event_key,prediction=pending
+    evidence=check.advance(frame,obs,pts,row['sequence'])
+    if evidence:
+     if isinstance(evidence,dict):
+      import satellite_evidence
+      try:satellite_evidence.save(self.root.parent.parent/'uap-lab',event_key,dict(prediction,suggested=True,motion=evidence))
+      except (OSError,sqlite3.Error) as exc:print('Satellite motion evidence unavailable:',exc,flush=True)
+     self.satellite_checks.pop(identity,None)
    x,y,w,h=obs['box'];cx=x+w/2;cy=y+h/2
    choices=[(math.hypot(cx-g['cx'],cy-g['cy']),j,g) for j,g in enumerate(self.groups) if j not in used and g.get('classification','anomalous')==obs['suggested_label']]
    choice=min(choices,key=lambda t:t[0]) if choices else None
@@ -123,6 +137,14 @@ class AlertOutbox:
    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
    from station_location import location_at
    event['observation_location']=location_at(self.root.parent.parent,event['detected_epoch'])
+   from recognition.satellite_model import appearance
+   from recognition.satellite_motion import MotionCheck
+   with Image.open(folder/'native-object.png') as crop:
+    prediction=appearance(crop)
+   event['satellite_prediction']=prediction
+   if prediction['appearance_match'] and identity not in self.satellite_checks:
+    check=MotionCheck.start_check(frame,obs,pts,row['sequence'])
+    if check is not None:self.satellite_checks[identity]=(check,key,prediction)
    if obs.get('night_context'):event['night_context']=obs['night_context']
    if row.get('alert_color_source'):
     event['review_color_source']=row['alert_color_source'];event['source_color_space']='RGB'

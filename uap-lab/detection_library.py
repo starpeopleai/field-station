@@ -80,7 +80,7 @@ def collect(data,publish=None):
   event=r.get('event_id','');sample=r.get('sample_id',event)
   if not re.fullmatch('[a-f0-9]{32}',event) or not re.fullmatch('[a-f0-9]{32}',sample):continue
   key=event if sample==event else f'review:{event}:{sample}';image='/api/labeled-image?source=review&id='+event+'&annotation='+sample
-  rows[key]=dict(id=key,kind='review',video_id=event,sample_id=sample,created=r.get('reviewed_epoch',0),label=label,human_reviewed=True,image_url=image,frame_url=image,review_url='/email-review?id='+event,model_label=r.get('model_label'))
+  rows[key]=dict(id=key,kind='review',object_type=r.get('object_type') or ('satellite' if r.get('label')=='satellite' else None),video_id=event,sample_id=sample,created=r.get('reviewed_epoch',0),label=label,human_reviewed=True,image_url=image,frame_url=image,review_url='/email-review?id='+event,model_label=r.get('model_label'))
  from queue_index import ordered
  cleared_before=read(data/'review-queue-cleared.json',{}).get('cutoff_epoch',float('-inf'));added=0
  from recognition.recognition_alerts import recent_detections
@@ -129,7 +129,7 @@ def current_reviews(rows,records):
   if r.get('deleted') or not r.get('human_confirmed') or label not in LABELS:continue
   if not re.fullmatch('[a-f0-9]{32}',event) or not re.fullmatch('[a-f0-9]{32}',sample):continue
   key=event if sample==event else f'review:{event}:{sample}';image='/api/labeled-image?source=review&id='+event+'&annotation='+sample
-  reviews[key]=dict(id=key,kind='review',video_id=event,sample_id=sample,created=r.get('reviewed_epoch',0),label=label,human_reviewed=True,image_url=image,frame_url=image,review_url='/email-review?id='+event,model_label=r.get('model_label'));events.add(event)
+  reviews[key]=dict(id=key,kind='review',object_type=r.get('object_type') or ('satellite' if r.get('label')=='satellite' else None),video_id=event,sample_id=sample,created=r.get('reviewed_epoch',0),label=label,human_reviewed=True,image_url=image,frame_url=image,review_url='/email-review?id='+event,model_label=r.get('model_label'));events.add(event)
  result=[]
  for row in rows:
   if row['kind']=='review' or (row['kind']=='detection' and row['id'] in events):
@@ -163,6 +163,8 @@ def listing(data,view='all',before='',limit=100,wait=False,classification=None,r
  from recognition.recognition_alerts import recent_detections
  arrivals,arrivals_complete=recent_detections(data.parent/'notifications/outbox',cleared_before)
  merged={r['id']:r for r in (cached[1] if cached else [])};merged.update({r['id']:r for r in arrivals})
+ from satellite_evidence import apply as apply_satellite_evidence
+ apply_satellite_evidence(data,merged)
  rows=current_reviews(list(merged.values()),records)
  omitted=read(data/'omitted-objects.json',{}).get('objects',{})
  rows=[row for row in rows if row['id'] not in omitted]

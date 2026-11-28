@@ -13,11 +13,12 @@ if(location.pathname.length>1&&location.pathname.endsWith('/'))history.replaceSt
   const view=q.get('view')||'all',classification=q.get('classification')||'all',review=q.get('review_status')||'all';
   if(view==='manual_recordings')return load('/snapshot/manual.json');
   const base=data.rows.filter(r=>view!=='starred'||r[f.starred]);
-  const isClass=r=>classification==='all'||r[f.label]===classification;
+  const satellite=r=>(r[f.human_reviewed]?(r[f.label]==='satellite'||(r[f.label]==='not_anomalous' && r[f.object_type]==='satellite')):(r[f.satellite_prediction]?.suggested===true && r[f.satellite_prediction]?.motion?.method==="scene-relative-point-v1"));
+  const isClass=r=>classification==='all'||(classification==='satellite'?satellite(r):r[f.label]===classification);
   const isReview=r=>review==='all'||Boolean(r[f.human_reviewed])===(review==='human_reviewed');
-  const count={classification:{all:0,anomalous:0,not_anomalous:0},review_status:{all:0,needs_review:0,human_reviewed:0}};
+  const count={classification:{all:0,anomalous:0,not_anomalous:0,satellite:0},review_status:{all:0,needs_review:0,human_reviewed:0}};
   const selected=[];
-  for(const r of base){if(isReview(r)){count.classification.all++;count.classification[r[f.label]]++;}if(isClass(r)){count.review_status.all++;count.review_status[r[f.human_reviewed]?'human_reviewed':'needs_review']++;}if(isClass(r)&&isReview(r))selected.push(r);}
+  for(const r of base){if(isReview(r)){count.classification.all++;count.classification[r[f.label]==='satellite'?'not_anomalous':r[f.label]]++;if(satellite(r))count.classification.satellite++;}if(isClass(r)){count.review_status.all++;count.review_status[r[f.human_reviewed]?'human_reviewed':'needs_review']++;}if(isClass(r)&&isReview(r))selected.push(r);}
   const offset=Math.max(0,Number(q.get('before')||0)||0),limit=Math.min(100,Math.max(1,Number(q.get('limit')||100)||100));
   return {items:selected.slice(offset,offset+limit).map(r=>{const row=unpack(r,data.fields);row.model_classifications=data.model_sets[row.model_classifications]||[];return row}),total:selected.length,counts:data.counts,source_counts:data.source_counts,filter_counts:count,counts_indexing:false,indexing:false,ready:true,labels:['anomalous','not_anomalous'],next_cursor:offset+limit<selected.length?String(offset+limit):null};
  }

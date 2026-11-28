@@ -94,7 +94,7 @@ class LibraryTests(QueueTests):
   negative=listing(self.data,'all',classification='not_anomalous',review_status='needs_review',limit=1)
   self.assertEqual(negative['total'],2);self.assertIsNotNone(negative['next_cursor'])
   self.assertEqual(negative['items'][0]['label'],'not_anomalous')
-  self.assertEqual(negative['filter_counts']['classification'],dict(all=3,anomalous=1,not_anomalous=2))
+  self.assertEqual(negative['filter_counts']['classification'],dict(all=3,anomalous=1,not_anomalous=2,satellite=0))
   next_page=listing(self.data,'all',classification='not_anomalous',review_status='needs_review',before=negative['next_cursor'],limit=1)
   self.assertNotEqual(next_page['items'][0]['id'],negative['items'][0]['id'])
   self.assertEqual(listing(self.data,'needs_review')['total'],1)
