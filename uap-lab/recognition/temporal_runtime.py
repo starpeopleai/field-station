@@ -2,7 +2,7 @@
 import json,math
 from pathlib import Path
 import numpy as np
-from temporal_model import FEATURES
+from temporal_model import FEATURES, moving_track
 from temporal_features_fast import feature_window
 
 class TemporalRuntime:
@@ -33,6 +33,8 @@ class TemporalRuntime:
         return np.asarray(feature_window(history),dtype=np.float64)/self.scale
     def result(self,track,distances):
         history=track['temporal_history'];index=int(np.argmin(distances));distance=float(distances[index])
+        if self.labels[index]=='satellite' and not moving_track(history):
+            return None
         return dict(model_id=self.model_id,nearest_label=self.labels[index],distance=distance,observations=3,first_pts=history[0]['time'],last_pts=history[-1]['time'],role='uncalibrated_motion_similarity',capture_control=False)
     def observe(self,observation,track,pts,width,height):
         vector=self.vector(observation,track,pts,width,height)
@@ -50,5 +52,6 @@ class TemporalRuntime:
             batch=np.asarray(vectors[start:start+128])
             distances=np.mean((self.bank[None,:,:]-batch[:,None,:])**2,axis=2)
             for (observation,track),row in zip(selected[start:start+128],distances):
-                observation['temporal']=self.result(track,row)
+                result=self.result(track,row)
+                if result is not None:observation['temporal']=result
     def status(self):return dict(state=self.state,model_id=self.model_id,windows=len(self.labels),error=self.error,capture_control=False)

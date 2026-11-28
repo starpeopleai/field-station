@@ -43,6 +43,7 @@ class TemporalTests(unittest.TestCase):
         self.assertEqual({s['label'] for s in samples},{'star','satellite'})
         self.assertEqual(next(s for s in samples if s['label']=='satellite')['frame_indices'],[0,1,2])
         self.assertGreater(feature_window(moving)[4],feature_window(stationary)[4])
+        self.assertIsNone(predict(fit(moving),stationary))
         model=fit(moving+stationary)
         self.assertEqual(predict(model,moving)['label'],'satellite')
         self.assertEqual(fit(moving[:1])['state'],'needs_temporal_annotations')

@@ -94,6 +94,16 @@ def fit(records):
                  limitations='Sparse labeled sequences learn trajectory, box geometry and normalized native-crop appearance changes. Similarity is not calibrated; held-out performance and sufficient temporal labels are required before automatic temporal triggering.')
     return model
 
+def moving_track(points):
+    # Bounds use fractions of frame width/height. Require consecutive progress
+    # beyond small box-edge oscillations before returning a satellite neighbor.
+    centers = [(p['bounds']['x'] + p['bounds']['w']/2, p['bounds']['y'] + p['bounds']['h']/2) for p in points]
+    first, middle, last = centers
+    net = math.dist(first,last)
+    legs = (math.dist(first,middle),math.dist(middle,last))
+    return net >= .002 and min(legs) >= net*.15 and net >= .85*sum(legs)
+
+
 def predict(model, points):
     if model.get('state') != 'trained':
         return None
@@ -101,6 +111,8 @@ def predict(model, points):
     bank = np.asarray([s['features'] for s in model['samples']])
     distances = np.mean(((bank-vector)/np.asarray(model['scale']))**2, axis=1)
     index = int(np.argmin(distances))
+    if model['samples'][index]['label']=='satellite' and not moving_track(points):
+        return None
     return dict(label=model['samples'][index]['label'], distance=float(distances[index]),
                 # Similarity is not a calibrated probability and never independently triggers recording.
                 similarity=math.exp(-min(float(distances[index]), 700)))
