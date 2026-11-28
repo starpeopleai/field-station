@@ -225,7 +225,6 @@ function rfDisplayScale(id,values,now,fresh=true){
 }
 // One real sweep per second. Empty seconds and unmeasured frequencies stay dark.
 let narrowHistory = {range:'', rows:new Map(), floor:null};
-const waterfallStops = [[2,6,21],[23,50,138],[0,191,208],[250,223,70],[255,65,35]];
 function paintNarrowWaterfall(ctx,data,w,h,ink){
  const now=Math.floor(rfNow()),stamp=Math.floor(data.timestamp),range=data.range_hz.join('/');
  const values=data.maximum_db?.length ? data.maximum_db : data.average_db;
@@ -239,19 +238,21 @@ function paintNarrowWaterfall(ctx,data,w,h,ink){
  }
  const layer=document.createElement('canvas');
  layer.width=Math.min(w,values.length||1);layer.height=60;
+ const rgb=[1,3,5].map(start=>parseInt(ink.slice(start,start+2),16));
  const lc=layer.getContext('2d'),pixels=lc.createImageData(layer.width,60);
  for(let y=0;y<60;y++){
   const row=history.rows.get(now-y);
   for(let x=0;x<layer.width;x++){
    const v=row?.[Math.floor(x*values.length/layer.width)];
-   const level=Number.isFinite(v)?Math.max(0,Math.min(4,(v-history.floor)/24*4)):0;
-   const i=Math.min(3,Math.floor(level)),f=level-i,k=(y*layer.width+x)*4;
-   for(let c=0;c<3;c++)pixels.data[k+c]=waterfallStops[i][c]*(1-f)+waterfallStops[i+1][c]*f;
-   pixels.data[k+3]=255;
+   const strength=Number.isFinite(v)?Math.max(0,Math.min(1,(v-history.floor)/24)):0;
+   const k=(y*layer.width+x)*4;
+   pixels.data.set(rgb,k);
+   pixels.data[k+3]=Math.round(strength*255);
   }
  }
  lc.putImageData(pixels,0,0);ctx.imageSmoothingEnabled=false;
  ctx.drawImage(layer,0,35,w,h-68);ctx.fillStyle=ink;
+ ctx.save();ctx.globalAlpha=.35;for(const y of [35,h-33])ctx.fillRect(0,y,w,1);ctx.restore();
  ctx.fillText(data.range_hz.map(hz=>(hz/1e6).toFixed(0)).join('–')+' MHz',0,22);
  ctx.textAlign='right';ctx.fillText('L-band waterfall',w,22);ctx.textAlign='left';
  ctx.fillText(now-stamp<5?'60 s · newest at top':'Receiver stale',0,h-8);
