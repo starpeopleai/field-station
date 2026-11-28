@@ -40,7 +40,7 @@ class SpectrumOverlay:
    elif light<.45:self.bright=False
   return (17,17,17,255) if self.bright else (255,255,255,255)
  def waterfall(self,ink,row,now):
-  values=row.get('average_db') or []
+  values=row.get('average_power_db') or []
   span=tuple(row['range_hz'])
   if getattr(self,'waterfall_span',None)!=span:
    self.waterfall_span=span;self.waterfall_rows={};self.waterfall_start=int(now)
@@ -85,7 +85,7 @@ class SpectrumOverlay:
     image.paste(self.waterfall(ink,row,now),(0,top+42))
     for y in (42,430,819):draw.line((0,top+y,839,top+y),fill=(*ink[:3],89),width=2)
     text(840,top+845,'−60 s',right=True)
-    text(0,top+845,'Average' if current else 'Receiver stale')
+    text(0,top+845,('Average power' if row.get('average_power_db') else 'Awaiting power data') if current else 'Receiver stale')
     panel.alpha_composite(image,panel_offset)
     continue
    displayed=[]

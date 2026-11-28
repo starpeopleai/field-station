@@ -29,6 +29,7 @@ class MinuteAccumulator:
         self.bin_width = bin_width
         self.size = math.ceil((high_hz - low_hz) / bin_width)
         self.sums = [0.0] * self.size
+        self.linear_sums = [0.0] * self.size
         self.maxima = [float("-inf")] * self.size
         self.counts = [0] * self.size
         self.rows = 0
@@ -41,6 +42,7 @@ class MinuteAccumulator:
                 continue
             index = (frequency - self.low_hz) // self.bin_width
             if 0 <= index < self.size:
+                self.linear_sums[index] += 10.0 ** (power / 10.0)
                 self.sums[index] += power
                 self.counts[index] += 1
                 self.maxima[index] = max(self.maxima[index], power)
@@ -78,6 +80,8 @@ class MinuteAccumulator:
             "sweep_rows": self.rows,
             "sample_counts": self.counts,
             "average_db": averages,
+            "average_power_db": [round(10.0 * math.log10(total / count), 1) if total > 0 else None
+                                 for total, count in zip(self.linear_sums, self.counts)],
             "maximum_db": maxima,
             "detections": detections,
         }
