@@ -168,7 +168,8 @@ for(const [button,panel] of [['menuToggle','mainNav'],['infoToggle','infoPanel']
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const button=!$('infoPanel').hidden?'infoToggle':!$('mainNav').hidden?'menuToggle':null;closePanels();if(button)$(button).focus()}});
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('.app-controls'))closePanels()});
 let chromeTimer;
-function showLiveChrome(){document.body.classList.remove('chrome-idle');clearTimeout(chromeTimer);chromeTimer=setTimeout(()=>{if(mode==='live'&&$('mainNav').hidden&&$('infoPanel').hidden&&!document.activeElement?.closest('.app-controls,.session-control'))document.body.classList.add('chrome-idle')},5000)}
+function showLiveChrome(){document.body.classList.remove('chrome-idle');clearTimeout(chromeTimer);if(document.body.dataset.cameraFade==='off')return;chromeTimer=setTimeout(()=>{if(mode==='live'&&$('mainNav').hidden&&$('infoPanel').hidden&&!document.activeElement?.closest('.app-controls,.session-control'))document.body.classList.add('chrome-idle')},5000)}
+window.addEventListener('camera-fade-change',showLiveChrome);
 for(const event of ['pointermove','pointerdown','touchstart','focusin'])document.addEventListener(event,showLiveChrome,{passive:true});
 showLiveChrome();
 
