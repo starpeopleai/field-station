@@ -62,7 +62,7 @@ async function settle(){for(let i=0;i<30;i++)await Promise.resolve()}
  assert.equal(nodes.rfOverlay.style.color,color);assert.equal(nodes.rfOverlay.style.background,'transparent');
  }
  sampleCanvas.getContext=()=>{throw Error('Blocked pixel access')};
- vm.runInContext("rfSampleTime=0;paintRF('rfNarrow',null)",context);assert.equal(nodes.rfOverlay.style.color,'#ffffff');
+ vm.runInContext("rfSampleTime=0;paintRF('rfNarrow',null)",context);assert.equal(nodes.rfOverlay.style.color,'#111111','Keep the last measured contrast when a camera sample is unavailable');
  for(const [width,height] of [[1280,800],[390,844],[1920,1080],[2000,800]]){
  nodes.liveViewer.getBoundingClientRect=()=>({width,height});vm.runInContext('fitLiveStage()',context);
  const stageWidth=parseFloat(nodes.liveStage.style.width),stageHeight=parseFloat(nodes.liveStage.style.height);
