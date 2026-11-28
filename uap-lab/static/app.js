@@ -233,7 +233,7 @@ function paintNarrowWaterfall(ctx,data,w,h,ink){
  for(const t of history.rows.keys())if(t<=now-60)history.rows.delete(t);
  const bins=values.filter(Number.isFinite).sort((a,b)=>a-b);
  if(bins.length && stamp<=now && now-stamp<5){
-  if(history.floor===null)history.floor=bins[Math.floor(bins.length/2)]-3;
+  if(history.floor===null)history.floor=bins[Math.floor(bins.length/2)]+3;
   const width=Math.min(w,values.length);
   const peaks=Array.from({length:width},(_,x)=>{
    const bins=values.slice(Math.floor(x*values.length/width),Math.floor((x+1)*values.length/width)).filter(Number.isFinite);
@@ -252,15 +252,15 @@ function paintNarrowWaterfall(ctx,data,w,h,ink){
    const strength=Number.isFinite(v)?Math.max(0,Math.min(1,(v-history.floor)/24)):0;
    const k=(y*layer.width+x)*4;
    pixels.data.set(rgb,k);
-   pixels.data[k+3]=Math.round(strength*255);
+   pixels.data[k+3]=Math.round(255*Math.pow(strength,1.65));
   }
  }
  lc.putImageData(pixels,0,0);ctx.imageSmoothingEnabled=false;
  ctx.drawImage(layer,0,35,w,h-68);ctx.fillStyle=ink;
- ctx.save();ctx.globalAlpha=.35;for(const y of [35,h-33])ctx.fillRect(0,y,w,1);ctx.restore();
+ ctx.save();ctx.globalAlpha=.35;for(const y of [35,(35+h-33)/2,h-33])ctx.fillRect(0,y,w,1);ctx.restore();
  ctx.fillText(data.range_hz.map(hz=>(hz/1e6).toFixed(0)).join('–')+' MHz',0,22);
- ctx.textAlign='right';ctx.fillText('L-band waterfall',w,22);ctx.textAlign='left';
- ctx.fillText(now-stamp<5?'60 s · newest at top':'Receiver stale',0,h-8);
+ ctx.textAlign='right';ctx.fillText('Now',w,22);ctx.fillText('−60 s',w,h-8);ctx.textAlign='left';
+ if(now-stamp>=5)ctx.fillText('Receiver stale',0,h-8);
  return now-stamp<5;
 }
 function paintRF(id,data){const palette=rfPalette();for(const id of ['rfOverlay','sessionLabel','sessionStatus'])$(id).style.color=palette.ink;$('rfOverlay').style.background='transparent';const canvas=$(id);if(canvas.closest('#liveTelemetry')){const target=Math.max(140,Math.round(canvas.clientHeight/Math.max(1,canvas.clientWidth)*canvas.width));if(canvas.height!==target)canvas.height=target;}const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,plotBottom=h-33,plotHeight=plotBottom-35;ctx.clearRect(0,0,w,h);ctx.font='20px "IBM Plex Mono", monospace';ctx.fillStyle=palette.ink;const range=data?.range_hz,values=data?.maximum_db||data?.average_db;const age=Math.max(0,rfNow()-(data?.timestamp||0)),fresh=age<5;if(!range||!Array.isArray(values)){ctx.fillText((id==='rfNarrow'?'Narrow band':'Wide band')+' · waiting for receiver',0,70);return false}if(id==='rfNarrow'&&values.length)return paintNarrowWaterfall(ctx,data,w,h,palette.ink);ctx.fillText((range[0]/1e6).toFixed(0)+'–'+(range[1]/1e6).toFixed(0)+' MHz',0,22);ctx.textAlign='right';const displayed=[];for(let x=0;x<w;x++){let peak=-Infinity;for(let i=Math.floor(x*values.length/w);i<Math.max(Math.floor(x*values.length/w)+1,Math.floor((x+1)*values.length/w));i++)if(typeof values[i]==='number'&&Number.isFinite(values[i]))peak=Math.max(peak,values[i]);if(Number.isFinite(peak))displayed.push(peak);}const axis=rfDisplayScale(id,displayed,performance.now()/1000,fresh);ctx.fillText(axis.high.toFixed(1)+' dB',w,22);ctx.fillText(axis.low.toFixed(1)+' dB',w,h-8);ctx.textAlign='left';ctx.strokeStyle=palette.ink;ctx.lineWidth=2;for(const y of [35,(35+plotBottom)/2,plotBottom]){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}ctx.strokeStyle=palette.ink;ctx.lineWidth=2;ctx.beginPath();let pen=false;const plotWidth=w;for(let x=0;x<plotWidth;x++){const start=Math.floor(x*values.length/plotWidth),end=Math.max(start+1,Math.floor((x+1)*values.length/plotWidth));let peak=-Infinity;for(let i=start;i<end;i++){const v=values[i];if(typeof v==='number'&&Number.isFinite(v))peak=Math.max(peak,v)}if(!Number.isFinite(peak)){pen=false;continue}const y=plotBottom-Math.max(0,Math.min(1,(peak-axis.low)/(axis.high-axis.low)))*plotHeight;if(pen)ctx.lineTo(x,y);else{ctx.moveTo(x,y);pen=true}}ctx.stroke();if(id==='rfWide')paintRFContext(ctx,range,plotWidth,plotHeight);if(!fresh){ctx.fillStyle=palette.ink;ctx.fillText('Last reading '+Math.floor(age)+'s ago · reconnecting',0,h-8)}return fresh}

@@ -57,7 +57,12 @@
 
 /* Camera controls sit beneath the global header, separate from telemetry. */
 #liveViewer>.rf-controls-column{position:absolute;left:20px;right:auto;bottom:auto;width:250px;min-width:0;max-width:calc(100% - 40px);padding:0;margin:0;display:flex;flex-direction:column;z-index:4;text-align:left}
-#liveTelemetry{width:806px}
-#liveTelemetry>.rf-overlay{width:250px;grid-template-columns:250px;column-gap:0}
-#liveTelemetry .rf-heading,#liveTelemetry #rfNarrow,#liveTelemetry #rfWide{grid-column:1}
-@media(max-width:600px){#liveViewer>.rf-controls-column{left:10px;width:180px;max-width:calc(100% - 20px)}#liveTelemetry>.rf-overlay{width:180px;grid-template-columns:180px}}
+#liveTelemetry{width:1084px}
+#liveTelemetry>.rf-overlay{width:528px;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:46px 277px;column-gap:28px}
+#liveTelemetry .rf-heading{grid-column:1 / -1;grid-row:1}
+#liveTelemetry #rfNarrow{grid-column:1;grid-row:2}
+#liveTelemetry #rfWide{grid-column:2;grid-row:2}
+@media(max-width:600px){
+ #liveViewer>.rf-controls-column{left:10px;width:180px;max-width:calc(100% - 20px)}
+ #liveTelemetry>.rf-overlay{width:min(376px,calc(100vw - 20px));grid-template-rows:50px 200px;column-gap:16px}
+}

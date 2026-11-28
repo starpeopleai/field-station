@@ -4,9 +4,9 @@ from pathlib import Path
 from urllib.request import urlopen
 from PIL import Image,ImageDraw,ImageFont
 
-WIDTH=230
+WIDTH=484
 HEIGHT=283
-LEFT=504
+LEFT=250
 BOTTOM=26
 OUTPUT_WIDTH=1280
 OUTPUT_HEIGHT=720
@@ -52,37 +52,40 @@ class SpectrumOverlay:
    if stamp not in self.waterfall_rows:
     measured=[v for v in values if finite(v)]
     if measured:
-     if self.waterfall_floor is None:self.waterfall_floor=median(measured)-3
+     if self.waterfall_floor is None:self.waterfall_floor=median(measured)+3
      opacity=[]
      for x in range(min(840,len(values))):
       width=min(840,len(values))
       v=max((v for v in values[x*len(values)//width:(x+1)*len(values)//width] if finite(v)),default=None)
       strength=max(0,min(1,(v-self.waterfall_floor)/24)) if finite(v) else 0
-      opacity.append(round(255*strength))
+      opacity.append(round(255*strength**1.65))
      strip=Image.new('L',(len(opacity),1));strip.putdata(opacity)
      self.waterfall_rows[stamp]=strip.resize((840,1),Image.Resampling.NEAREST)
   plot=Image.new('L',(840,60))
   for t,strip in self.waterfall_rows.items():plot.paste(strip,(0,second-t))
-  tinted=Image.new('RGBA',(840,335),ink);tinted.putalpha(plot.resize(tinted.size,Image.Resampling.NEAREST))
+  tinted=Image.new('RGBA',(840,777),ink);tinted.putalpha(plot.resize(tinted.size,Image.Resampling.NEAREST))
   return tinted
  def render(self,data,frame=None,now=None,standby=False):
   now=time.time() if now is None else now;ink=(155,201,140,255) if standby else self.palette(frame)
   data=data if isinstance(data,dict) else {};receivers=data.get('receivers',{}) or {}
-  image=Image.new('RGBA',(840,1033));draw=ImageDraw.Draw(image)
+  panel=Image.new('RGBA',(1768,1033))
   def text(x,y,value,font=None,right=False):draw.text((x,y),value,font=font or self.small,fill=ink,anchor='rt' if right else 'lt')
   fresh=[]
   for index,role in enumerate(('narrow','wide')):
-   row=receivers.get(role) or {};span=row.get('range_hz');values=row.get('maximum_db') or row.get('average_db');top=148+index*442
+   image=Image.new('RGBA',(840,1033));panel_offset=(index*928,0);draw=ImageDraw.Draw(image)
+   row=receivers.get(role) or {};span=row.get('range_hz');values=row.get('maximum_db') or row.get('average_db');top=148
    valid=isinstance(span,(list,tuple)) and len(span)==2 and all(finite(x) for x in span) and span[1]>span[0] and isinstance(values,list) and bool(values)
    timestamp=row.get('timestamp');age=max(0,now-timestamp) if finite(timestamp) else None
    current=valid and age is not None and age<5;fresh.append(current)
    if not valid:
-    text(0,top+55,('Narrow band' if index==0 else 'Wide band')+' · waiting for receiver');continue
+    text(0,top+55,('Narrow band' if index==0 else 'Wide band')+' · waiting for receiver');panel.alpha_composite(image,panel_offset);continue
    if role=='narrow':
-    text(0,top+2,f'{span[0]/1e6:.0f}–{span[1]/1e6:.0f} MHz');text(840,top+2,'L-band waterfall',right=True)
+    text(0,top+2,f'{span[0]/1e6:.0f}–{span[1]/1e6:.0f} MHz');text(840,top+2,'Now',right=True)
     image.paste(self.waterfall(ink,row,now),(0,top+42))
-    for y in (42,377):draw.line((0,top+y,839,top+y),fill=(*ink[:3],89),width=2)
-    text(0,top+403,'60 s · newest at top' if current else 'Receiver stale')
+    for y in (42,430,819):draw.line((0,top+y,839,top+y),fill=(*ink[:3],89),width=2)
+    text(840,top+845,'−60 s',right=True)
+    if not current:text(0,top+845,'Receiver stale')
+    panel.alpha_composite(image,panel_offset)
     continue
    displayed=[]
    for x in range(840):
@@ -90,24 +93,26 @@ class SpectrumOverlay:
     if bins:displayed.append(max(bins))
    low,high=self.display_scale(role,displayed,now,current)
    text(0,top+2,f'{span[0]/1e6:.0f}–{span[1]/1e6:.0f} MHz');text(840,top+2,f'{high:.1f} dB',right=True)
-   for y in (42,209,377):draw.line((0,top+y,839,top+y),fill=ink,width=2)
+   for y in (42,430,819):draw.line((0,top+y,839,top+y),fill=ink,width=2)
    points=[]
    for x in range(840):
     start=int(x*len(values)/840);end=max(start+1,int((x+1)*len(values)/840));bins=[v for v in values[start:end] if finite(v)]
     if not bins:
      if len(points)>1:draw.line(points,fill=ink,width=2)
      points=[];continue
-    peak=max(bins);points.append((x,top+377-max(0,min(1,(peak-low)/(high-low)))*335))
+    peak=max(bins);points.append((x,top+819-max(0,min(1,(peak-low)/(high-low)))*777))
    if len(points)>1:draw.line(points,fill=ink,width=2)
-   text(840,top+403,f'{low:.1f} dB',right=True)
+   text(840,top+845,f'{low:.1f} dB',right=True)
    if role=='wide' and span[0]<=1525e6<1660e6<=span[1]:
     left=(1525e6-span[0])/(span[1]-span[0])*840;right=(1660e6-span[0])/(span[1]-span[0])*840;center=(left+right)/2;label_x=max(0,min(center+20,580))
-    draw.rectangle((left,top+42,right,top+377),fill=(*ink[:3],46 if self.bright else 77),outline=ink,width=1)
+    draw.rectangle((left,top+42,right,top+819),fill=(*ink[:3],46 if self.bright else 77),outline=ink,width=1)
     draw.line([(center,top+42),(center,top+32),(label_x-4,top+22)],fill=ink,width=1);text(label_x,top+2,'1525–1660 MHz')
-   if not current:text(0,top+403,('Last reading '+str(int(age))+'s ago' if age is not None else 'No timestamp')+' · reconnecting')
+   if not current:text(0,top+845,('Last reading '+str(int(age))+'s ago' if age is not None else 'No timestamp')+' · reconnecting')
+   panel.alpha_composite(image,panel_offset)
+  draw=ImageDraw.Draw(panel)
   text(0,0,'RF spectrum',self.font)
   text(0,50,'Both receivers live' if all(fresh) else 'One receiver reconnecting' if any(fresh) else 'Waiting for receivers')
-  return image.resize((WIDTH,HEIGHT),Image.Resampling.LANCZOS)
+  return panel.resize((WIDTH,HEIGHT),Image.Resampling.LANCZOS)
 
 class OverlayPipe:
  def __init__(self,rf_path,preview_url=None,camera=None,tags_url='http://127.0.0.1:8091/api/live/status'):
