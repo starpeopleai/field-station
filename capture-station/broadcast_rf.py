@@ -1,10 +1,13 @@
 """Transparent broadcast spectrum overlay matching the camera page's plots."""
+from bisect import bisect_right
+from datetime import datetime, timezone
 import base64
 import io,json,math,os,threading,time
 from pathlib import Path
 from urllib.request import urlopen
 from PIL import Image,ImageDraw,ImageFont
 
+OVERLAY_FPS=20
 WIDTH=484
 HEIGHT=283
 LEFT=250
@@ -40,15 +43,33 @@ class SpectrumOverlay:
    if light>.65:self.bright=True
    elif light<.45:self.bright=False
   return (17,17,17,255) if self.bright else (255,255,255,255)
- def waterfall(self,ink,batch):
-  rows=batch['rows']
-  raw=b''.join(base64.b64decode(encoded) for _,encoded in reversed(rows))
-  native=Image.frombytes('L',(batch['bins'],len(rows)),raw)
-  opacity=native.point([max(0,round((i-1)*255/254)) for i in range(256)])
-  tinted=Image.new('RGBA',(840,777),ink)
-  tinted.putalpha(opacity.resize(tinted.size,Image.Resampling.NEAREST))
+ def ingest_sweeps(self,batch):
+  key=(batch['bins'],batch['rows'][-1][0])
+  if getattr(self,'sweep_key',None)==key:return
+  rows=getattr(self,'sweep_rows',[])
+  incoming=batch['rows']
+  last=rows[-1][0] if rows else None
+  if not last or self.sweep_key[0]!=key[0] or not any(stamp==last for stamp,_ in incoming):
+   rows=[];last=None
+   newest=datetime.fromisoformat(key[1]).replace(tzinfo=timezone.utc).timestamp()
+   self.sweep_offset=batch['timestamp']-newest
+  rows=(rows+[(stamp,base64.b64decode(payload)) for stamp,payload in incoming if last is None or stamp>last])[-420:]
+  times=[datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc).timestamp() for stamp,_ in rows]
+  image=Image.frombytes('L',(key[0],len(rows)),b''.join(raw for _,raw in reversed(rows)))
+  strip=image.point([max(0,round((i-1)*255/254)) for i in range(256)])
+  self.sweep_snapshot=(times,strip,self.sweep_offset);self.sweep_rows=rows;self.sweep_key=key
+ def scroll_frame(self,ink,now,size):
+  times,strip,offset=self.sweep_snapshot;target=now-offset-2.2
+  index=bisect_right(times,target)-1
+  tinted=Image.new('RGBA',size)
+  if index<0:return tinted
+  fraction=(target-times[index])/(times[index+1]-times[index]) if index+1<len(times) else 0
+  start=len(times)-1-index-fraction
+  alpha=strip.transform(size,Image.Transform.EXTENT,(0,start,strip.width,start+120),Image.Resampling.NEAREST)
+  tinted.paste(ink,(0,0,*size));tinted.putalpha(alpha)
   return tinted
- def render(self,data,frame=None,now=None,standby=False):
+ def render(self,data,frame=None,now=None,standby=False,defer_sweep=False):
+  self.active_sweep=None
   now=time.time() if now is None else now;ink=(155,201,140,255) if standby else self.palette(frame)
   data=data if isinstance(data,dict) else {};receivers=data.get('receivers',{}) or {}
   panel=Image.new('RGBA',(1768,1033))
@@ -66,7 +87,9 @@ class SpectrumOverlay:
     text(0,top+2,f'{span[0]/1e6:.0f}–{span[1]/1e6:.0f} MHz');text(840,top+2,'Now',right=True)
     batch=row.get('sweeps') or {}
     if batch.get('rows') and 0<=now-batch.get('timestamp',0)<5:
-     image.paste(self.waterfall(ink,batch),(0,top+42))
+     self.ingest_sweeps(batch)
+     self.active_sweep=(ink,batch['timestamp'])
+     if not defer_sweep:image.paste(self.scroll_frame(ink,now,(840,777)),(0,top+42))
      text(840,top+845,f"{len(batch['rows'])} sweeps",right=True)
      text(0,top+845,'Sweep')
     else:text(0,top+845,'Waiting for receiver sweeps')
@@ -128,7 +151,7 @@ class OverlayPipe:
                      for state in ('idle','active')
                      for ink in ((155,201,140,255),(17,17,17,255),(255,255,255,255))}
   self.aircraft=AircraftOverlay(Path(rf_path).parent.parent)
-  self.camera=camera;self.rf_path=Path(rf_path);self.preview_url=preview_url;self.stop=threading.Event();self.renderer=SpectrumOverlay();self.frame=self.compose(self.renderer.render({}),True).tobytes();self.reader,self.writer=os.pipe()
+  self.camera=camera;self.rf_path=Path(rf_path);self.preview_url=preview_url;self.stop=threading.Event();self.renderer=SpectrumOverlay();self.frame_layers=(self.compose(self.renderer.render({}),True),None);self.reader,self.writer=os.pipe()
  def compose(self,rf,standby=False,frame=None):
   canvas=Image.new('RGBA',(OUTPUT_WIDTH,OUTPUT_HEIGHT))
   self.watermark.draw(canvas,frame,standby,location_ink=(155,201,140,255) if standby else ((17,17,17,255) if self.renderer.bright else (255,255,255,255)))
@@ -194,9 +217,19 @@ class OverlayPipe:
      with urlopen(self.preview_url,timeout=.5) as response:raw=response.read(8*1024*1024)
     frame=Image.open(io.BytesIO(raw));frame.load()
    except (OSError,ValueError):pass
-   try:self.frame=self.compose(self.renderer.render(data,frame,standby=standby),standby,frame).tobytes()
-   except (TypeError,ValueError,KeyError,AttributeError):self.frame=self.compose(self.renderer.render({}),True).tobytes()
+   try:
+    base=self.compose(self.renderer.render(data,frame,standby=standby,defer_sweep=True),standby,frame)
+    self.frame_layers=(base,self.renderer.active_sweep)
+   except (TypeError,ValueError,KeyError,AttributeError):self.frame_layers=(self.compose(self.renderer.render({}),True),None)
    self.stop.wait(.2)
+ @property
+ def frame(self):
+  base,sweep=self.frame_layers
+  now=time.time()
+  if sweep and now-sweep[1]<5:
+   base=base.copy()
+   base.alpha_composite(self.renderer.scroll_frame(sweep[0],now,(230,213)),(LEFT,OUTPUT_HEIGHT-BOTTOM-HEIGHT+52))
+  return base.tobytes()
  def write(self):
   try:
    with os.fdopen(self.writer,'wb',buffering=0) as pipe:
@@ -207,7 +240,7 @@ class OverlayPipe:
       written=pipe.write(raw)
       if not written:return
       raw=raw[written:]
-     deadline+=.2;delay=deadline-time.monotonic()
+     deadline+=1/OVERLAY_FPS;delay=deadline-time.monotonic()
      if delay<0:deadline=time.monotonic()
      else:self.stop.wait(delay)
   except (BrokenPipeError,OSError):pass

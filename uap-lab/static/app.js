@@ -226,6 +226,45 @@ function rfDisplayScale(id,values,now,fresh=true){
 // Preserve both measurements at receiver resolution so switching views retains the minute.
 let narrowHistory={range:'',start:Infinity,rows:new Map()};
 let narrowMeasure='sweep', expandedWaterfall=null;
+// Play measured rows behind acquisition so one-second network batches overlap.
+const sweepPlayback={rows:[],batch:null,ink:null,layer:null,offset:0};
+function scrollSweeps(ctx,batch,w,top,height,ink){
+ const state=sweepPlayback;
+ if(state.batch!==batch){
+  const last=state.rows.at(-1)?.stamp;
+  const incoming=batch.rows;
+  if(!last || state.bins!==batch.bins || !incoming.some(row=>row[0]===last)){
+   state.rows=[];state.offset=null;
+  }
+  const tail=state.rows.at(-1)?.stamp;
+  for(const [stamp,pixels] of incoming){
+   if(!tail || stamp>tail)state.rows.push({stamp,time:Date.parse(stamp.replace(' ','T')+'Z')/1000,pixels});
+  }
+  state.rows=state.rows.slice(-420);state.bins=batch.bins;state.batch=batch;state.layer=null;
+  if(state.offset===null)state.offset=batch.timestamp-state.rows.at(-1).time;
+ }
+ const rows=state.rows;
+ if(!state.layer || state.ink!==ink){
+  const layer=document.createElement('canvas');layer.width=batch.bins;layer.height=rows.length;
+  const lc=layer.getContext('2d'),image=lc.createImageData(layer.width,layer.height);
+  const rgb=[1,3,5].map(start=>parseInt(ink.slice(start,start+2),16));
+  rows.forEach((row,i)=>{
+   const bins=atob(row.pixels),base=(rows.length-1-i)*layer.width*4;
+   for(let x=0;x<bins.length;x++){
+    const k=base+x*4;image.data[k]=rgb[0];image.data[k+1]=rgb[1];image.data[k+2]=rgb[2];
+    image.data[k+3]=Math.max(0,bins.charCodeAt(x)-1)*255/254;
+   }
+  });
+  lc.putImageData(image,0,0);state.layer=layer;state.ink=ink;
+ }
+ const target=rfNow()-state.offset-2.2;
+ let i=rows.length-1;while(i>=0 && rows[i].time>target)i--;
+ if(i<0)return;
+ const fraction=i+1<rows.length?Math.min(1,(target-rows[i].time)/(rows[i+1].time-rows[i].time)):0;
+ const start=rows.length-1-i-fraction;
+ ctx.imageSmoothingEnabled=false;
+ ctx.drawImage(state.layer,0,start,batch.bins,120,0,top,w,height);
+}
 function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
  const now=Math.floor(rfNow()), stamp=Math.floor(data.timestamp), range=data.range_hz.join('/');
  if(range!==narrowHistory.range)narrowHistory={range,start:Infinity,rows:new Map()};
@@ -239,19 +278,7 @@ function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
   const batch=data.sweeps, rows=batch?.rows||[], top=35, height=h-68;
   ctx.fillStyle=ink;
   if(!rows.length || rfNow()-batch.timestamp>=5){ctx.fillText('Waiting for receiver sweeps',0,22);return false;}
-  const layer=document.createElement('canvas');layer.width=batch.bins;layer.height=rows.length;
-  const lc=layer.getContext('2d'),pixels=lc.createImageData(layer.width,layer.height);
-  const rgb=[1,3,5].map(start=>parseInt(ink.slice(start,start+2),16));
-  rows.forEach((entry,i)=>{
-   const bins=atob(entry[1]),y=rows.length-1-i;
-   for(let x=0;x<bins.length;x++){
-    const k=(y*layer.width+x)*4;
-    pixels.data[k]=rgb[0];pixels.data[k+1]=rgb[1];pixels.data[k+2]=rgb[2];
-    pixels.data[k+3]=Math.max(0,bins.charCodeAt(x)-1)*255/254;
-   }
-  });
-  lc.putImageData(pixels,0,0);ctx.imageSmoothingEnabled=false;
-  ctx.drawImage(layer,0,top,w,height);
+  scrollSweeps(ctx,batch,w,top,height,ink);
   ctx.fillText(data.range_hz.map(hz=>(hz/1e6).toFixed(0)).join('–')+' MHz',0,22);
   ctx.textAlign='right';ctx.fillText('Newest',w,22);ctx.fillText(rows.length+' sweeps',w,h-8);ctx.textAlign='left';
   ctx.fillText('Sweep',0,h-8);
@@ -290,7 +317,8 @@ function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
 function drawExpandedWaterfall(){
  if(!expandedWaterfall||expandedWaterfall.hidden)return;
  const c=expandedWaterfall.querySelector('canvas'),ctx=c.getContext('2d');
- c.width=Math.max(1,Math.round(c.clientWidth));c.height=Math.max(100,Math.round(c.clientHeight));
+ const width=Math.max(1,Math.round(c.clientWidth)),height=Math.max(100,Math.round(c.clientHeight));
+ if(c.width!==width)c.width=width;if(c.height!==height)c.height=height;ctx.clearRect(0,0,width,height);
  const ink=rfPalette().ink;expandedWaterfall.style.color=ink;
  ctx.fillStyle=ink;ctx.font='13px "IBM Plex Mono", monospace';
  if(rfLast.narrow?.range_hz)paintNarrowWaterfall(ctx,rfLast.narrow,c.width,c.height,ink,true);
@@ -319,6 +347,18 @@ if(window.FIELD_PUBLIC_READ_ONLY!==true && $('rfNarrow') && $('liveViewer')){
 function paintRF(id,data){const palette=rfPalette();for(const id of ['rfOverlay','sessionLabel','sessionStatus'])$(id).style.color=palette.ink;$('rfOverlay').style.background='transparent';const canvas=$(id);if(canvas.closest('#liveTelemetry')){const target=Math.max(140,Math.round(canvas.clientHeight/Math.max(1,canvas.clientWidth)*canvas.width));if(canvas.height!==target)canvas.height=target;}const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,plotBottom=h-33,plotHeight=plotBottom-35;ctx.clearRect(0,0,w,h);ctx.font='20px "IBM Plex Mono", monospace';ctx.fillStyle=palette.ink;const range=data?.range_hz,values=data?.maximum_db||data?.average_db;const age=Math.max(0,rfNow()-(data?.timestamp||0)),fresh=age<5;if(!range||!Array.isArray(values)){ctx.fillText((id==='rfNarrow'?'Narrow band':'Wide band')+' · waiting for receiver',0,70);return false}if(id==='rfNarrow'&&values.length)return paintNarrowWaterfall(ctx,data,w,h,palette.ink);ctx.fillText((range[0]/1e6).toFixed(0)+'–'+(range[1]/1e6).toFixed(0)+' MHz',0,22);ctx.textAlign='right';const displayed=[];for(let x=0;x<w;x++){let peak=-Infinity;for(let i=Math.floor(x*values.length/w);i<Math.max(Math.floor(x*values.length/w)+1,Math.floor((x+1)*values.length/w));i++)if(typeof values[i]==='number'&&Number.isFinite(values[i]))peak=Math.max(peak,values[i]);if(Number.isFinite(peak))displayed.push(peak);}const axis=rfDisplayScale(id,displayed,performance.now()/1000,fresh);ctx.fillText(axis.high.toFixed(1)+' dB',w,22);ctx.fillText(axis.low.toFixed(1)+' dB',w,h-8);ctx.textAlign='left';ctx.strokeStyle=palette.ink;ctx.lineWidth=2;for(const y of [35,(35+plotBottom)/2,plotBottom]){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}ctx.strokeStyle=palette.ink;ctx.lineWidth=2;ctx.beginPath();let pen=false;const plotWidth=w;for(let x=0;x<plotWidth;x++){const start=Math.floor(x*values.length/plotWidth),end=Math.max(start+1,Math.floor((x+1)*values.length/plotWidth));let peak=-Infinity;for(let i=start;i<end;i++){const v=values[i];if(typeof v==='number'&&Number.isFinite(v))peak=Math.max(peak,v)}if(!Number.isFinite(peak)){pen=false;continue}const y=plotBottom-Math.max(0,Math.min(1,(peak-axis.low)/(axis.high-axis.low)))*plotHeight;if(pen)ctx.lineTo(x,y);else{ctx.moveTo(x,y);pen=true}}ctx.stroke();if(id==='rfWide')paintRFContext(ctx,range,plotWidth,plotHeight);if(!fresh){ctx.fillStyle=palette.ink;ctx.fillText('Last reading '+Math.floor(age)+'s ago · reconnecting',0,h-8)}return fresh}
 async function pollRF(){if(mode!=='live'||rfPolling)return;rfPolling=true;try{const data=await api('/api/live/rf',undefined,window.FIELD_PUBLIC_READ_ONLY===true?45000:4000);if(Number.isInteger(data.local_hour))rfLocalHour=data.local_hour;if(Number.isFinite(data.server_epoch)){rfServerEpoch=data.server_epoch;rfServerReceived=performance.now()}for(const role of ['narrow','wide'])if(data.receivers?.[role])rfLast[role]=data.receivers[role];renderRF()}catch{renderRF(true)}finally{rfPolling=false}}
 setInterval(pollRF,1000);
+function animateWaterfall(){
+ if(!document.hidden && mode==='live' && narrowMeasure==='sweep' && rfLast.narrow?.sweeps){
+  if(expandedWaterfall && !expandedWaterfall.hidden)drawExpandedWaterfall();
+  else{
+   const canvas=$('rfNarrow'),ctx=canvas.getContext('2d'),ink=rfPalette().ink;
+   ctx.clearRect(0,0,canvas.width,canvas.height);ctx.fillStyle=ink;
+   paintNarrowWaterfall(ctx,rfLast.narrow,canvas.width,canvas.height,ink);
+  }
+ }
+ requestAnimationFrame(animateWaterfall);
+}
+requestAnimationFrame(animateWaterfall);
 
 function resetSuggestions(){suggestions=[];activeSuggestion=null;suggestionNext=null;$('suggestionFrame').replaceChildren(option('','Load suggestions first'));$('suggestionStatus').textContent='';$('useSuggestion').disabled=true;$('moreSuggestions').hidden=true;}
 async function loadSuggestions(after=-1){if(!current)return;const id=current.id;$('loadSuggestions').disabled=true;$('suggestionStatus').textContent='Matching suggestions to original video frames…';try{const result=await api('/api/recognition/proposals?id='+id+'&after='+after,undefined,180000);if(current?.id!==id)return;suggestions=result.items||[];activeSuggestion=null;suggestionNext=result.next_after;$('suggestionFrame').replaceChildren(option('','Choose an observation'),...suggestions.map((s,i)=>option(String(i),`${s.time.toFixed(3)} s · Track ${s.track_id.slice(0,6)} · ${pretty(s.suggested_label)}${s.ambiguous_link?' · uncertain link':''}`)));$('suggestionLabel').replaceChildren(option('','Choose a label'),...state.labels.map(label=>option(label,pretty(label))));$('suggestionStatus').textContent=result.message+(result.native_frames?` ${result.analyzed_frames}/${result.native_frames} native frames have committed recognition results; ${result.total_suggestions} suggestions.`:'');$('moreSuggestions').hidden=suggestionNext===null||suggestionNext===undefined;$('useSuggestion').disabled=true;}catch(e){if(current?.id===id)$('suggestionStatus').textContent=e.message;}finally{$('loadSuggestions').disabled=false;}}

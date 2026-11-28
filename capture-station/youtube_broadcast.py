@@ -3,7 +3,7 @@ import argparse,json,subprocess,sys
 from pathlib import Path
 from m1_live import live_args
 from broadcast_camera import CameraPipe
-from broadcast_rf import OverlayPipe,OUTPUT_WIDTH,OUTPUT_HEIGHT
+from broadcast_rf import OverlayPipe,OUTPUT_WIDTH,OUTPUT_HEIGHT,OVERLAY_FPS
 
 def broadcast_args(config,overlay_fd,validate=False,camera_fd=None):
  args=live_args(config)
@@ -15,7 +15,7 @@ def broadcast_args(config,overlay_fd,validate=False,camera_fd=None):
   start=args.index("-rw_timeout");end=args.index("-i")+2
   args[start:end]=["-thread_queue_size","8","-f","image2pipe","-vcodec","mjpeg","-framerate","30","-i",f"pipe:{camera_fd}"]
  index=args.index('-t')
- args[index:index]=['-thread_queue_size','8','-f','rawvideo','-pixel_format','rgba','-video_size',f'{OUTPUT_WIDTH}x{OUTPUT_HEIGHT}','-framerate','5','-i',f'pipe:{overlay_fd}']
+ args[index:index]=['-thread_queue_size','8','-f','rawvideo','-pixel_format','rgba','-video_size',f'{OUTPUT_WIDTH}x{OUTPUT_HEIGHT}','-framerate',str(OVERLAY_FPS),'-i',f'pipe:{overlay_fd}']
  i=args.index('-vf');args[i:i+2]=['-filter_complex',f'[0:v]scale=1280:720,setsar=1[base];[base][2:v]overlay=0:0:eof_action=repeat[v]']
  args[args.index('0:v:0')]='[v]'
  if validate:args[-3:]=['-f','null','-']
