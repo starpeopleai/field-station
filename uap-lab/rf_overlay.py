@@ -10,5 +10,5 @@ def snapshot(path=None):
     for role in ('narrow','wide'):
         row=data.get('receivers',{}).get(role)
         if not isinstance(row,dict):continue
-        receivers[role]={key:row.get(key) for key in ('timestamp','range_hz','average_db','maximum_db')}
+        receivers[role]={key:row.get(key) for key in ('timestamp','range_hz','average_db','average_power_db','maximum_db')}
     return dict(receivers=receivers,available=bool(receivers),server_epoch=time.time(),local_hour=time.localtime().tm_hour)

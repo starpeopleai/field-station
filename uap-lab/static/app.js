@@ -225,7 +225,7 @@ function rfDisplayScale(id,values,now,fresh=true){
 }
 // Preserve both measurements at receiver resolution so switching views retains the minute.
 let narrowHistory={range:'',start:Infinity,rows:new Map()};
-let narrowMeasure='average_db', expandedWaterfall=null;
+let narrowMeasure='average_power_db', expandedWaterfall=null;
 function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
  const now=Math.floor(rfNow()), stamp=Math.floor(data.timestamp), range=data.range_hz.join('/');
  if(range!==narrowHistory.range)narrowHistory={range,start:Infinity,rows:new Map()};
@@ -235,7 +235,7 @@ function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
   history.start=Math.min(history.start,stamp);
   history.rows.set(stamp,data);
  }
- const width=Math.min(w,Math.max(1,data.average_db?.length||data.maximum_db?.length||1));
+ const width=Math.min(w,Math.max(1,data.average_power_db?.length||data.maximum_db?.length||1));
  const layer=document.createElement('canvas');layer.width=width;layer.height=60;
  const lc=layer.getContext('2d'),pixels=lc.createImageData(width,60);
  const rgb=[1,3,5].map(start=>parseInt(ink.slice(start,start+2),16));
@@ -262,7 +262,7 @@ function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
  ctx.save();ctx.globalAlpha=.35;for(const y of [top,top+height/2,top+height])ctx.fillRect(gutter,y,w-gutter,1);ctx.restore();
  ctx.fillText(data.range_hz.map(hz=>(hz/1e6).toFixed(0)).join('–')+' MHz',gutter,22);
  ctx.textAlign='right';ctx.fillText('Now',w,22);ctx.fillText('−60 s',w,h-8);ctx.textAlign='left';
- ctx.fillText(now-stamp>=5?'Receiver stale':narrowMeasure==='average_db'?'Average':'Peak',gutter,h-8);
+ ctx.fillText(now-stamp>=5?'Receiver stale':narrowMeasure==='average_power_db'?(data.average_power_db?.length?'Average power':'Awaiting power data'):'Peak',gutter,h-8);
  return now-stamp<5;
 }
 function drawExpandedWaterfall(){
@@ -280,7 +280,7 @@ if(window.FIELD_PUBLIC_READ_ONLY!==true && $('rfNarrow') && $('liveViewer')){
  trigger.setAttribute('aria-expanded','false');trigger.title='Expand L-band waterfall';
  const panel=document.createElement('section');panel.className='expanded-waterfall';panel.id='expandedWaterfall';panel.hidden=true;
  panel.setAttribute('aria-label','Expanded L-band waterfall');trigger.setAttribute('aria-controls',panel.id);
- panel.innerHTML='<div class="waterfall-toolbar"><label>Power <select aria-label="Waterfall power"><option value="average_db">Average</option><option value="maximum_db">Peak</option></select></label><button type="button">Close</button></div><canvas aria-label="Sixty seconds of L-band signal power"></canvas><small>−80 to −40 dB · Left-edge marks indicate missing data</small>';
+ panel.innerHTML='<div class="waterfall-toolbar"><label>Power <select aria-label="Waterfall power"><option value="average_power_db">Average power</option><option value="maximum_db">Peak</option></select></label><button type="button">Close</button></div><canvas aria-label="Sixty seconds of L-band signal power"></canvas><small>−80 to −40 dB · Left-edge marks indicate missing data</small>';
  viewer.append(panel);expandedWaterfall=panel;
  const close=panel.querySelector('button'),select=panel.querySelector('select');
  function toggle(open){
