@@ -23,6 +23,12 @@ Current Core ML model releases live in [anomaly-vision-model](https://github.com
 
 ## Apple Silicon setup
 
+### Narrow RF antenna
+
+Connect the **RTL-SDR Blog Active L-Band 1525–1660 Inmarsat to Iridium Patch Antenna Set** to the narrow HackRF receive input. Aim the patch toward the sky with a clear view. Its built-in amplifier requires 3.3–5 V bias-tee power. Verify the receive-chain power arrangement before enabling a bias tee, and use a single power source. Use this active patch for reception only.
+
+The station sweeps the antenna’s full 1525–1660 MHz passband in 100 kHz bins. On the camera overlay, frequency increases from left to right and the newest sweep appears at the top. The waterfall covers the last 60 seconds. A continuous carrier makes a vertical stripe and intermittent carriers leave gaps. [Manufacturer’s antenna specifications](https://www.rtl-sdr.com/product/rtl-sdr-blog-l-band-1525-1637-inmarsat-to-iridium-patch-antenna-set/)
+
 Use macOS, Python 3.13, Xcode command-line tools, FFmpeg/FFprobe with AVFoundation and VideoToolbox, and HackRF tools for RF collection. Install these system dependencies before creating the Python environment:
 
 ```sh

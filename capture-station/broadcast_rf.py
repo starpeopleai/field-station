@@ -39,6 +39,32 @@ class SpectrumOverlay:
    if light>.65:self.bright=True
    elif light<.45:self.bright=False
   return (17,17,17,255) if self.bright else (255,255,255,255)
+ def waterfall(self,ink,row,now):
+  from statistics import median
+  values=row.get('maximum_db') or row['average_db']
+  span=tuple(row['range_hz'])
+  if getattr(self,'waterfall_span',None)!=span:
+   self.waterfall_span=span;self.waterfall_rows={};self.waterfall_floor=None
+  second=int(now);timestamp=row.get('timestamp')
+  self.waterfall_rows={t:v for t,v in self.waterfall_rows.items() if second-60<t<=second}
+  if finite(timestamp) and 0<=second-int(timestamp)<5:
+   stamp=int(timestamp)
+   if stamp not in self.waterfall_rows:
+    measured=[v for v in values if finite(v)]
+    if measured:
+     if self.waterfall_floor is None:self.waterfall_floor=median(measured)-3
+     opacity=[]
+     for x in range(min(840,len(values))):
+      width=min(840,len(values))
+      v=max((v for v in values[x*len(values)//width:(x+1)*len(values)//width] if finite(v)),default=None)
+      strength=max(0,min(1,(v-self.waterfall_floor)/24)) if finite(v) else 0
+      opacity.append(round(255*strength))
+     strip=Image.new('L',(len(opacity),1));strip.putdata(opacity)
+     self.waterfall_rows[stamp]=strip.resize((840,1),Image.Resampling.NEAREST)
+  plot=Image.new('L',(840,60))
+  for t,strip in self.waterfall_rows.items():plot.paste(strip,(0,second-t))
+  tinted=Image.new('RGBA',(840,335),ink);tinted.putalpha(plot.resize(tinted.size,Image.Resampling.NEAREST))
+  return tinted
  def render(self,data,frame=None,now=None,standby=False):
   now=time.time() if now is None else now;ink=(155,201,140,255) if standby else self.palette(frame)
   data=data if isinstance(data,dict) else {};receivers=data.get('receivers',{}) or {}
@@ -52,6 +78,12 @@ class SpectrumOverlay:
    current=valid and age is not None and age<5;fresh.append(current)
    if not valid:
     text(0,top+55,('Narrow band' if index==0 else 'Wide band')+' · waiting for receiver');continue
+   if role=='narrow':
+    text(0,top+2,f'{span[0]/1e6:.0f}–{span[1]/1e6:.0f} MHz');text(840,top+2,'L-band waterfall',right=True)
+    image.paste(self.waterfall(ink,row,now),(0,top+42))
+    for y in (42,377):draw.line((0,top+y,839,top+y),fill=(*ink[:3],89),width=2)
+    text(0,top+403,'60 s · newest at top' if current else 'Receiver stale')
+    continue
    displayed=[]
    for x in range(840):
     start=int(x*len(values)/840);end=max(start+1,int((x+1)*len(values)/840));bins=[v for v in values[start:end] if finite(v)]
@@ -68,10 +100,10 @@ class SpectrumOverlay:
     peak=max(bins);points.append((x,top+377-max(0,min(1,(peak-low)/(high-low)))*335))
    if len(points)>1:draw.line(points,fill=ink,width=2)
    text(840,top+403,f'{low:.1f} dB',right=True)
-   if role=='wide' and span[0]<=1590e6<1610e6<=span[1]:
-    left=(1590e6-span[0])/(span[1]-span[0])*840;right=(1610e6-span[0])/(span[1]-span[0])*840;center=(left+right)/2;label_x=max(0,min(center+20,580))
+   if role=='wide' and span[0]<=1525e6<1660e6<=span[1]:
+    left=(1525e6-span[0])/(span[1]-span[0])*840;right=(1660e6-span[0])/(span[1]-span[0])*840;center=(left+right)/2;label_x=max(0,min(center+20,580))
     draw.rectangle((left,top+42,right,top+377),fill=(*ink[:3],46 if self.bright else 77),outline=ink,width=1)
-    draw.line([(center,top+42),(center,top+32),(label_x-4,top+22)],fill=ink,width=1);text(label_x,top+2,'1590–1610 MHz')
+    draw.line([(center,top+42),(center,top+32),(label_x-4,top+22)],fill=ink,width=1);text(label_x,top+2,'1525–1660 MHz')
    if not current:text(0,top+403,('Last reading '+str(int(age))+'s ago' if age is not None else 'No timestamp')+' · reconnecting')
   text(0,0,'RF spectrum',self.font)
   text(0,50,'Both receivers live' if all(fresh) else 'One receiver reconnecting' if any(fresh) else 'Waiting for receivers')

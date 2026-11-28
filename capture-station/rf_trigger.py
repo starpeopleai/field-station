@@ -180,6 +180,14 @@ class RFTrigger:
             self.dispatch(self.pending)
             if self.pending:
                 return
+        # Keep recording triggers calibrated to their original 20 MHz window.
+        if frame.get('range_hz') == [1525000000,1660000000] and frame.get('bin_width_hz') == 100000:
+            start = (1590000000 - 1525000000) // 100000
+            avg = (frame.get('average_db') or [])[start:start+200]
+            measured = [v for v in avg if isinstance(v,(int,float)) and math.isfinite(v)]
+            frame = dict(frame, range_hz=[1590000000,1610000000],
+                         maximum_db=(frame.get('maximum_db') or [])[start:start+200],
+                         average_db=avg, noise_floor_db=statistics.median(measured) if measured else None)
         stamp = frame.get('timestamp',0)
         powers = frame.get('maximum_db',[])
         floor = frame.get('noise_floor_db')
