@@ -39,6 +39,32 @@ class SpectrumOverlay:
    if light>.65:self.bright=True
    elif light<.45:self.bright=False
   return (17,17,17,255) if self.bright else (255,255,255,255)
+ def waterfall(self,image,row,now):
+  from statistics import median
+  values=row.get('maximum_db') or row['average_db']
+  span=tuple(row['range_hz'])
+  if getattr(self,'waterfall_span',None)!=span:
+   self.waterfall_span=span;self.waterfall_rows={};self.waterfall_floor=None
+  second=int(now);timestamp=row.get('timestamp')
+  self.waterfall_rows={t:v for t,v in self.waterfall_rows.items() if second-60<t<=second}
+  if finite(timestamp) and 0<=second-int(timestamp)<5:
+   stamp=int(timestamp)
+   if stamp not in self.waterfall_rows:
+    measured=[v for v in values if finite(v)]
+    if measured:
+     if self.waterfall_floor is None:self.waterfall_floor=median(measured)-3
+     stops=((2,6,21),(23,50,138),(0,191,208),(250,223,70),(255,65,35))
+     colors=[]
+     for x in range(min(840,len(values))):
+      v=values[x*len(values)//min(840,len(values))]
+      level=max(0,min(4,(v-self.waterfall_floor)/6)) if finite(v) else 0
+      i=min(3,int(level));fraction=level-i
+      colors.append(tuple(round(a+(b-a)*fraction) for a,b in zip(stops[i],stops[i+1])))
+     strip=Image.new('RGB',(len(colors),1));strip.putdata(colors)
+     self.waterfall_rows[stamp]=strip.resize((840,1),Image.Resampling.NEAREST)
+  plot=Image.new('RGB',(840,60),(2,6,21))
+  for t,strip in self.waterfall_rows.items():plot.paste(strip,(0,second-t))
+  return plot.resize((840,335),Image.Resampling.NEAREST)
  def render(self,data,frame=None,now=None,standby=False):
   now=time.time() if now is None else now;ink=(155,201,140,255) if standby else self.palette(frame)
   data=data if isinstance(data,dict) else {};receivers=data.get('receivers',{}) or {}
@@ -52,6 +78,11 @@ class SpectrumOverlay:
    current=valid and age is not None and age<5;fresh.append(current)
    if not valid:
     text(0,top+55,('Narrow band' if index==0 else 'Wide band')+' · waiting for receiver');continue
+   if role=='narrow':
+    text(0,top+2,f'{span[0]/1e6:.0f}–{span[1]/1e6:.0f} MHz');text(840,top+2,'L-band waterfall',right=True)
+    image.paste(self.waterfall(image,row,now),(0,top+42))
+    text(0,top+403,'60 s · newest at top' if current else 'Receiver stale')
+    continue
    displayed=[]
    for x in range(840):
     start=int(x*len(values)/840);end=max(start+1,int((x+1)*len(values)/840));bins=[v for v in values[start:end] if finite(v)]
