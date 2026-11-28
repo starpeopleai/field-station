@@ -15,7 +15,7 @@ const fixture={token:'test',free_bytes:100000,labels:['anomalous','bird'],videos
 const context={performance:{now:()=>1000},URLSearchParams,location:{search:"",href:"http://station/"},CustomEvent:class{},console,AbortController,Date,Math,Number,Map,Set,Uint8Array,Promise,
  document:{querySelector:()=>null,getElementById:id=>{assert(nodes[id],id);return nodes[id]},createElement:element,createTextNode:v=>v,createDocumentFragment:element,addEventListener:noop,body:element(),activeElement:null},
  window:{addEventListener:noop,dispatchEvent:noop},localStorage:{getItem:()=>null,setItem:noop,removeItem:noop},
- ResizeObserver:class{observe(){}},setTimeout:()=>1,clearTimeout:noop,setInterval:noop,
+ requestAnimationFrame:noop,ResizeObserver:class{observe(){}},setTimeout:()=>1,clearTimeout:noop,setInterval:noop,
  fetch:async(path,options={})=>{let data;
   if(options.method==='POST'){posts.push({path,body:JSON.parse(options.body)});if(path.endsWith('/start')){if(failStart)return {ok:false,json:async()=>({error:'Capture unavailable'})};active={id:'session-1',rf_records:2}}else if(path.endsWith('/stop'))active=null;data={};}
   else if(path==='/api/state')data=fixture;

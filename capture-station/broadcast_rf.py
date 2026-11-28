@@ -50,6 +50,7 @@ class SpectrumOverlay:
    image=source.convert('L')
   data=image.crop((1,0,image.width,image.height)).point([max(0,round((i-1)*255/254)) for i in range(256)])
   missing=image.crop((0,0,1,image.height)).point([180]+[0]*255)
+  self.scan_stamps=display.get("stamps") if display.get("mode")=="iq_survey" else None
   self.display_end=end
   # Resize each frequency line on its own. Time rows remain independent.
   alpha=Image.new('L',(230,data.height))
@@ -58,10 +59,14 @@ class SpectrumOverlay:
   self.sweep_snapshot=(end,alpha)
  def scroll_frame(self,ink,now,size):
   end,alpha=self.sweep_snapshot
-  start=end-math.floor((now-2.2)*9)
+  start=0 if getattr(self,"scan_stamps",None) else end-math.floor((now-2.2)*9)
   plot=alpha.transform(size,Image.Transform.EXTENT,(0,start,230,start+213),Image.Resampling.NEAREST)
   if start<0:ImageDraw.Draw(plot).rectangle((0,0,1,min(size[1],math.ceil(-start*size[1]/213))-1),fill=180)
   tinted=Image.new('RGBA',size,ink);tinted.putalpha(plot)
+  if getattr(self,'scan_stamps',None):
+   backing=Image.new('RGBA',size,(255,255,255,199) if ink[:3]==(17,17,17) else (0,0,0,199))
+   backing.alpha_composite(tinted)
+   return backing
   return tinted
  def render(self,data,frame=None,now=None,standby=False,defer_sweep=False):
   self.active_sweep=None
@@ -83,10 +88,11 @@ class SpectrumOverlay:
     batch=row.get('sweeps') or {}
     self.ingest_sweeps(batch)
     if hasattr(self,'sweep_snapshot'):
-     self.active_sweep=(ink,self.display_end/9)
+     measured=self.scan_stamps[0] if self.scan_stamps else self.display_end/9
+     self.active_sweep=(ink,measured)
      if not defer_sweep:image.paste(self.scroll_frame(ink,now,(840,777)),(0,top+42))
-     text(840,top+845,'−24 s',right=True)
-     text(0,top+845,'Waterfall' if now-self.display_end/9<5 else 'Receiver stale')
+     text(840,top+845,('−%d s'%round(measured-self.scan_stamps[min(212,len(self.scan_stamps)-1)])) if self.scan_stamps else '−24 s',right=True)
+     text(0,top+845,'Waterfall' if now-measured<5 else 'Receiver stale')
     else:text(0,top+845,'Waiting for receiver sweeps')
     panel.alpha_composite(image,panel_offset)
     continue

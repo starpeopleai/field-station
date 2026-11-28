@@ -283,7 +283,7 @@ function drawTimedWaterfall(ctx,batch,w,h,ink,range){
    const layer=document.createElement('canvas');layer.width=image.width;layer.height=image.height;
    const lc=layer.getContext('2d');lc.drawImage(image,0,0);
    view.samples=lc.getImageData(0,0,layer.width,layer.height).data;
-   view.bitmap=layer;view.end=display.end_slot;view.tint=null;
+   view.stamps=display.mode==="iq_survey"?display.stamps:null;view.bitmap=layer;view.end=display.end_slot;view.tint=null;
    if(view.anchor===null)view.anchor=rfNow()-performance.now()/1000;
   };
   image.onerror=()=>{if(view.latest===display.end_slot)view.latest=-Infinity;};
@@ -307,15 +307,19 @@ function drawTimedWaterfall(ctx,batch,w,h,ink,range){
    }
    lc.putImageData(pixels,0,0);view.colored=layer;view.tint=ink;
   }
-  const now=view.anchor+performance.now()/1000, start=view.end-Math.floor((now-2.2)*9);
+  const now=view.anchor+performance.now()/1000, start=view.stamps?0:view.end-Math.floor((now-2.2)*9);
+  if(view.stamps){
+   ctx.save();ctx.fillStyle=ink==='#111111'?'rgba(255,255,255,0.78)':'rgba(0,0,0,0.78)';
+   ctx.fillRect(6,35,w-6,height);ctx.restore();
+  }
   ctx.imageSmoothingEnabled=true;
   ctx.drawImage(view.colored,1,start,width,lines,6,35,w-6,height);
   ctx.drawImage(view.colored,0,start,1,lines,0,35,3,height);
   if(start<0)ctx.fillRect(0,35,3,Math.min(height,-start*height/lines));
  }
  ctx.fillText(range.map(v=>(v/1e6).toFixed(0)).join('–')+' MHz',6,22);
- ctx.textAlign='right';ctx.fillText('Newest',w,22);if(visibleLines)ctx.fillText('−'+Math.round(visibleLines/9)+' s',w,h-8);ctx.textAlign='left';
- const fresh=!!view.bitmap && rfNow()-view.end/9<5;
+ ctx.textAlign='right';ctx.fillText('Newest',w,22);if(visibleLines)ctx.fillText('−'+Math.round(view.stamps?view.stamps[0]-view.stamps[Math.min(visibleLines-1,view.stamps.length-1)]:visibleLines/9)+' s',w,h-8);ctx.textAlign='left';
+ const fresh=!!view.bitmap && rfNow()-(view.stamps?view.stamps[0]:view.end/9)<5;
  ctx.fillText(fresh?'Waterfall':view.bitmap?'Receiver stale':'Waiting for sweeps',6,h-8);return fresh;
 }
 function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
@@ -327,7 +331,7 @@ function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
   history.start=Math.min(history.start,stamp);
   history.rows.set(stamp,{average_power_db:data.average_power_db,maximum_db:data.maximum_db});
  }
- if(narrowMeasure==='waterfall')return drawTimedWaterfall(ctx,data.sweeps,w,h,ink,data.range_hz);
+ if(narrowMeasure==='waterfall'||(narrowMeasure==='sweep'&&data.sweeps?.display?.mode==='iq_survey'))return drawTimedWaterfall(ctx,data.sweeps,w,h,ink,data.range_hz);
  if(narrowMeasure==='sweep'){
   const batch=data.sweeps||sweepPlayback.batch, rows=batch?.rows||[], top=35, height=h-68;
   ctx.fillStyle=ink;
@@ -384,7 +388,7 @@ if(window.FIELD_PUBLIC_READ_ONLY!==true && $('rfNarrow') && $('liveViewer')){
  trigger.setAttribute('aria-expanded','false');trigger.title='Expand L-band waterfall';
  const panel=document.createElement('section');panel.className='expanded-waterfall';panel.id='expandedWaterfall';panel.hidden=true;
  panel.setAttribute('aria-label','Expanded L-band waterfall');trigger.setAttribute('aria-controls',panel.id);
- panel.innerHTML='<div class="waterfall-toolbar"><label>Power <select aria-label="Waterfall power"><option value="waterfall">Waterfall</option><option value="sweep">Individual sweeps</option><option value="average_power_db">Average power</option><option value="maximum_db">Peak</option></select></label><button type="button">Close</button></div><canvas aria-label="L-band signal power over time"></canvas><small>−88 to −20 dB · 9 lines/s</small>';
+ panel.innerHTML='<div class="waterfall-toolbar"><label>Power <select aria-label="Waterfall power"><option value="waterfall">Waterfall</option><option value="sweep">Individual sweeps</option><option value="average_power_db">Average power</option><option value="maximum_db">Peak</option></select></label><button type="button">Close</button></div><canvas aria-label="L-band signal power over time"></canvas><small>−86 to −55 dB · One row per completed band scan</small>';
  viewer.append(panel);expandedWaterfall=panel;
  const close=panel.querySelector('button'),select=panel.querySelector('select');
  function toggle(open){
@@ -395,7 +399,7 @@ if(window.FIELD_PUBLIC_READ_ONLY!==true && $('rfNarrow') && $('liveViewer')){
  trigger.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();toggle(true);}};
  close.onclick=()=>toggle(false);
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden)toggle(false);});
- select.onchange=()=>{narrowMeasure=select.value;panel.querySelector('small').textContent=narrowMeasure==='waterfall'?'−88 to −20 dB · 9 lines/s':narrowMeasure==='sweep'?'−80 to −40 dB · One row per receiver sweep':'−80 to −40 dB · Left-edge marks indicate missing data';renderRF();};
+ select.onchange=()=>{narrowMeasure=select.value;panel.querySelector('small').textContent=narrowMeasure==='waterfall'?'−86 to −55 dB · One row per completed band scan':narrowMeasure==='sweep'?'−80 to −40 dB · One row per receiver sweep':'−80 to −40 dB · Left-edge marks indicate missing data';renderRF();};
  new ResizeObserver(drawExpandedWaterfall).observe(panel);
 }
 function paintRF(id,data){const palette=rfPalette();for(const id of ['rfOverlay','sessionLabel','sessionStatus'])$(id).style.color=palette.ink;$('rfOverlay').style.background='transparent';const canvas=$(id);if(canvas.closest('#liveTelemetry')){const target=Math.max(140,Math.round(canvas.clientHeight/Math.max(1,canvas.clientWidth)*canvas.width));if(canvas.height!==target)canvas.height=target;}const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,plotBottom=h-33,plotHeight=plotBottom-35;ctx.clearRect(0,0,w,h);ctx.font='20px "IBM Plex Mono", monospace';ctx.fillStyle=palette.ink;const range=data?.range_hz,values=data?.maximum_db||data?.average_db;const age=Math.max(0,rfNow()-(data?.timestamp||0)),fresh=age<5;if(!range||!Array.isArray(values)){ctx.fillText((id==='rfNarrow'?'Narrow band':'Wide band')+' · waiting for receiver',0,70);return false}if(id==='rfNarrow'&&values.length)return paintNarrowWaterfall(ctx,data,w,h,palette.ink);ctx.fillText((range[0]/1e6).toFixed(0)+'–'+(range[1]/1e6).toFixed(0)+' MHz',0,22);ctx.textAlign='right';const displayed=[];for(let x=0;x<w;x++){let peak=-Infinity;for(let i=Math.floor(x*values.length/w);i<Math.max(Math.floor(x*values.length/w)+1,Math.floor((x+1)*values.length/w));i++)if(typeof values[i]==='number'&&Number.isFinite(values[i]))peak=Math.max(peak,values[i]);if(Number.isFinite(peak))displayed.push(peak);}const axis=rfDisplayScale(id,displayed,performance.now()/1000,fresh);ctx.fillText(axis.high.toFixed(1)+' dB',w,22);ctx.fillText(axis.low.toFixed(1)+' dB',w,h-8);ctx.textAlign='left';ctx.strokeStyle=palette.ink;ctx.lineWidth=2;for(const y of [35,(35+plotBottom)/2,plotBottom]){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}ctx.strokeStyle=palette.ink;ctx.lineWidth=2;ctx.beginPath();let pen=false;const plotWidth=w;for(let x=0;x<plotWidth;x++){const start=Math.floor(x*values.length/plotWidth),end=Math.max(start+1,Math.floor((x+1)*values.length/plotWidth));let peak=-Infinity;for(let i=start;i<end;i++){const v=values[i];if(typeof v==='number'&&Number.isFinite(v))peak=Math.max(peak,v)}if(!Number.isFinite(peak)){pen=false;continue}const y=plotBottom-Math.max(0,Math.min(1,(peak-axis.low)/(axis.high-axis.low)))*plotHeight;if(pen)ctx.lineTo(x,y);else{ctx.moveTo(x,y);pen=true}}ctx.stroke();if(id==='rfWide')paintRFContext(ctx,range,plotWidth,plotHeight,palette.ink);if(!fresh){ctx.fillStyle=palette.ink;ctx.fillText('Last reading '+Math.floor(age)+'s ago · reconnecting',0,h-8)}return fresh}

@@ -217,6 +217,8 @@ class Logger:
         record = self.accumulator.record(self.args.threshold_db)
         if getattr(self.args, "source", "sweep") == "openwebrx":
             record["measurement_source"] = "openwebrx_fft"
+        if getattr(self.args,"source","sweep") == "iq_survey":
+            record["measurement_source"] = "hackrf_iq_survey"
         hour = self.accumulator.minute.strftime("%Y-%m-%dT%H")
         path = self.args.output / "data" / self.accumulator.minute.strftime("%Y/%m/%d") / f"{hour}.jsonl"
         self.append_record(path, record)
@@ -240,7 +242,7 @@ class Logger:
         record = self.live.record(self.args.threshold_db)
         record["timestamp"] = time.time()
         record["device_serial"] = getattr(self.args,"serial",None)
-        record["measurement_source"] = "hackrf_sweep" if self.args.source=="sweep" else "openwebrx_fft"
+        record["measurement_source"] = "hackrf_sweep" if self.args.source=="sweep" else ("hackrf_iq_survey" if self.args.source=="iq_survey" else "openwebrx_fft")
         path = self.args.output / "live.json"
         temporary = path.with_suffix(".tmp")
         try:
@@ -286,6 +288,12 @@ class Logger:
     def run(self) -> int:
         if getattr(self.args, "source", "sweep") == "openwebrx":
             return self.run_openwebrx()
+        if (self.waterfall and self.args.serial and self.args.low_hz==1525000000
+                and self.args.high_hz==1660000000 and self.args.bin_width==100000):
+            from antenna_survey import run
+            self.waterfall = None
+            self.args.source = "iq_survey"
+            return run(self, MinuteAccumulator, utc_minute)
         command = [
             "hackrf_sweep", "-f", f"{self.args.low_hz // 1_000_000}:{self.args.high_hz // 1_000_000}",
             "-w", str(self.args.bin_width), "-l", str(self.args.lna_gain), "-g", str(self.args.vga_gain),
