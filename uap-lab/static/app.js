@@ -225,16 +225,19 @@ function rfDisplayScale(id,values,now,fresh=true){
 }
 // Preserve both measurements at receiver resolution so switching views retains the minute.
 let narrowHistory={range:'',start:Infinity,rows:new Map()};
-let narrowMeasure='sweep', expandedWaterfall=null;
+let narrowMeasure='waterfall', expandedWaterfall=null;
 // Play measured rows behind acquisition so one-second network batches overlap.
 const sweepPlayback={rows:[],batch:null,ink:null,layer:null,offset:0};
+function rfPixelColumns(ctx,w){
+ return Math.max(1,Math.floor(w*Math.min(1,ctx.canvas.getBoundingClientRect().width*(window.devicePixelRatio||1)/ctx.canvas.width)));
+}
 function scrollSweeps(ctx,batch,w,top,height,ink){
  const state=sweepPlayback;
  if(state.batch!==batch){
   const last=state.rows.at(-1)?.stamp;
   const incoming=batch.rows;
-  if(!last || state.bins!==batch.bins || !incoming.some(row=>row[0]===last)){
-   state.rows=[];state.offset=null;
+  if(!last || state.bins!==batch.bins || state.low!==batch.low_hz || state.width!==batch.bin_width_hz){
+   state.rows=[];state.offset=null;state.playhead=-Infinity;state.low=batch.low_hz;state.width=batch.bin_width_hz;
   }
   const tail=state.rows.at(-1)?.stamp;
   for(const [stamp,pixels] of incoming){
@@ -244,26 +247,91 @@ function scrollSweeps(ctx,batch,w,top,height,ink){
   if(state.offset===null)state.offset=batch.timestamp-state.rows.at(-1).time;
  }
  const rows=state.rows;
- if(!state.layer || state.ink!==ink){
-  const layer=document.createElement('canvas');layer.width=batch.bins;layer.height=rows.length;
+ const width=Math.min(batch.bins,rfPixelColumns(ctx,w));
+ if(!state.layer || state.ink!==ink || state.layer.width!==width){
+  const layer=document.createElement('canvas');layer.width=width;layer.height=rows.length;
   const lc=layer.getContext('2d'),image=lc.createImageData(layer.width,layer.height);
   const rgb=[1,3,5].map(start=>parseInt(ink.slice(start,start+2),16));
   rows.forEach((row,i)=>{
    const bins=atob(row.pixels),base=(rows.length-1-i)*layer.width*4;
-   for(let x=0;x<bins.length;x++){
+   for(let x=0;x<width;x++){
+    let peak=0;
+    for(let i=Math.floor(x*bins.length/width);i<Math.floor((x+1)*bins.length/width);i++)peak=Math.max(peak,bins.charCodeAt(i));
     const k=base+x*4;image.data[k]=rgb[0];image.data[k+1]=rgb[1];image.data[k+2]=rgb[2];
-    image.data[k+3]=Math.max(0,bins.charCodeAt(x)-1)*255/254;
+    image.data[k+3]=Math.max(0,peak-1)*255/254;
    }
   });
   lc.putImageData(image,0,0);state.layer=layer;state.ink=ink;
  }
- const target=rfNow()-state.offset-2.2;
+ const target=state.playhead=Math.max(state.playhead,rfNow()-state.offset-2.2);
  let i=rows.length-1;while(i>=0 && rows[i].time>target)i--;
  if(i<0)return;
  const fraction=i+1<rows.length?Math.min(1,(target-rows[i].time)/(rows[i+1].time-rows[i].time)):0;
  const start=rows.length-1-i-fraction;
  ctx.imageSmoothingEnabled=false;
- ctx.drawImage(state.layer,0,start,batch.bins,120,0,top,w,height);
+ ctx.drawImage(state.layer,0,start,width,120,0,top,w,height);
+}
+// The source PNG has one row per 1/9 second, including empty time slots.
+const timedWaterfall={latest:-Infinity,bitmap:null,anchor:null};
+// Pool measured cells before scaling to the physical output pixels. Missing
+// time slots occupy a separate gutter and never overwrite a measured bin.
+function poolWaterfall(samples,bins,rows,end,width,lines){
+ const first=Math.floor(end*lines/540);
+ const last=Math.floor((end-rows+1)*lines/540);
+ const stride=width+1,levels=new Uint8ClampedArray((first-last+1)*stride);
+ for(let y=0;y<rows;y++){
+  const src=y*(bins+1)*4,dst=(first-Math.floor((end-y)*lines/540))*stride;
+  if(!samples[src]){levels[dst]=180;continue;}
+  for(let x=0;x<width;x++){
+   const lo=Math.floor(x*bins/width),hi=Math.floor((x+1)*bins/width);
+   let strongest=0;
+   for(let i=lo;i<hi;i++)strongest=Math.max(strongest,samples[src+(1+i)*4]);
+   levels[dst+1+x]=Math.max(levels[dst+1+x],Math.round(Math.max(0,strongest-1)*255/254));
+  }
+ }
+ return {levels,stride,height:first-last+1,first};
+}
+function drawTimedWaterfall(ctx,batch,w,h,ink,range){
+ const view=timedWaterfall,display=batch?.display;
+ if(display && display.end_slot>view.latest){
+  view.latest=display.end_slot;
+  const image=new Image();
+  image.onload=()=>{
+   if(display.end_slot!==view.latest)return;
+   const layer=document.createElement('canvas');layer.width=image.width;layer.height=image.height;
+   const lc=layer.getContext('2d');lc.drawImage(image,0,0);
+   view.samples=lc.getImageData(0,0,layer.width,layer.height).data;
+   view.bitmap=layer;view.end=display.end_slot;view.tint=null;
+   if(view.anchor===null)view.anchor=rfNow()-performance.now()/1000;
+  };
+  image.onerror=()=>{if(view.latest===display.end_slot)view.latest=-Infinity;};
+  image.src='data:image/png;base64,'+display.png;
+ }
+ ctx.fillStyle=ink;
+ if(view.bitmap){
+  const height=h-68, rect=ctx.canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
+  const width=Math.max(1,Math.min(view.bitmap.width-1,Math.floor((w-6)*Math.min(1,rect.width*dpr/w))));
+  const lines=Math.max(1,Math.min(540,Math.floor(height*Math.min(1,rect.height*dpr/h))));
+  if(view.tint!==ink || view.width!==width || view.lines!==lines){
+   const grouped=poolWaterfall(view.samples,view.bitmap.width-1,view.bitmap.height,view.end,width,lines);
+   const layer=document.createElement('canvas');layer.width=grouped.stride;layer.height=grouped.height;
+   const lc=layer.getContext('2d'),pixels=lc.createImageData(layer.width,layer.height);
+   const rgb=[1,3,5].map(start=>parseInt(ink.slice(start,start+2),16));
+   for(let i=0;i<grouped.levels.length;i++){
+    const k=i*4;pixels.data[k]=rgb[0];pixels.data[k+1]=rgb[1];pixels.data[k+2]=rgb[2];pixels.data[k+3]=grouped.levels[i];
+   }
+   lc.putImageData(pixels,0,0);view.colored=layer;view.tint=ink;view.width=width;view.lines=lines;view.first=grouped.first;
+  }
+  const now=view.anchor+performance.now()/1000, start=view.first-(now-2.2)*lines/60;
+  ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(view.colored,1,start,width,lines,6,35,w-6,height);
+  ctx.drawImage(view.colored,0,start,1,lines,0,35,3,height);
+  if(start<0)ctx.fillRect(0,35,3,Math.min(height,-start*height/lines));
+ }
+ ctx.fillText(range.map(v=>(v/1e6).toFixed(0)).join('–')+' MHz',6,22);
+ ctx.textAlign='right';ctx.fillText('Newest',w,22);ctx.fillText('−60 s',w,h-8);ctx.textAlign='left';
+ const fresh=!!view.bitmap && rfNow()-view.end/9<5;
+ ctx.fillText(fresh?'Waterfall':view.bitmap?'Receiver stale':'Waiting for sweeps',6,h-8);return fresh;
 }
 function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
  const now=Math.floor(rfNow()), stamp=Math.floor(data.timestamp), range=data.range_hz.join('/');
@@ -274,17 +342,18 @@ function paintNarrowWaterfall(ctx,data,w,h,ink,expanded=false){
   history.start=Math.min(history.start,stamp);
   history.rows.set(stamp,{average_power_db:data.average_power_db,maximum_db:data.maximum_db});
  }
+ if(narrowMeasure==='waterfall')return drawTimedWaterfall(ctx,data.sweeps,w,h,ink,data.range_hz);
  if(narrowMeasure==='sweep'){
-  const batch=data.sweeps, rows=batch?.rows||[], top=35, height=h-68;
+  const batch=data.sweeps||sweepPlayback.batch, rows=batch?.rows||[], top=35, height=h-68;
   ctx.fillStyle=ink;
-  if(!rows.length || rfNow()-batch.timestamp>=5){ctx.fillText('Waiting for receiver sweeps',0,22);return false;}
+  if(!rows.length){ctx.fillText('Waiting for receiver sweeps',0,22);return false;}
   scrollSweeps(ctx,batch,w,top,height,ink);
   ctx.fillText(data.range_hz.map(hz=>(hz/1e6).toFixed(0)).join('–')+' MHz',0,22);
   ctx.textAlign='right';ctx.fillText('Newest',w,22);ctx.fillText(rows.length+' sweeps',w,h-8);ctx.textAlign='left';
-  ctx.fillText('Sweep',0,h-8);
-  return true;
+  const fresh=rfNow()-batch.timestamp<5;ctx.fillText(fresh?'Individual sweeps':'Receiver stale',0,h-8);
+  return fresh;
  }
- const width=Math.min(w,Math.max(1,data.average_power_db?.length||data.maximum_db?.length||1));
+ const width=Math.min(rfPixelColumns(ctx,w-(expanded?9:12)),Math.max(1,data.average_power_db?.length||data.maximum_db?.length||1));
  const layer=document.createElement('canvas');layer.width=width;layer.height=60;
  const lc=layer.getContext('2d'),pixels=lc.createImageData(width,60);
  const rgb=[1,3,5].map(start=>parseInt(ink.slice(start,start+2),16));
@@ -330,7 +399,7 @@ if(window.FIELD_PUBLIC_READ_ONLY!==true && $('rfNarrow') && $('liveViewer')){
  trigger.setAttribute('aria-expanded','false');trigger.title='Expand L-band waterfall';
  const panel=document.createElement('section');panel.className='expanded-waterfall';panel.id='expandedWaterfall';panel.hidden=true;
  panel.setAttribute('aria-label','Expanded L-band waterfall');trigger.setAttribute('aria-controls',panel.id);
- panel.innerHTML='<div class="waterfall-toolbar"><label>Power <select aria-label="Waterfall power"><option value="sweep">Sweep</option><option value="average_power_db">Average power</option><option value="maximum_db">Peak</option></select></label><button type="button">Close</button></div><canvas aria-label="L-band signal power over time"></canvas><small>−80 to −40 dB · One row per receiver sweep</small>';
+ panel.innerHTML='<div class="waterfall-toolbar"><label>Power <select aria-label="Waterfall power"><option value="waterfall">Waterfall</option><option value="sweep">Individual sweeps</option><option value="average_power_db">Average power</option><option value="maximum_db">Peak</option></select></label><button type="button">Close</button></div><canvas aria-label="L-band signal power over time"></canvas><small>−80 to −40 dB · 60 seconds · 9 lines/s</small>';
  viewer.append(panel);expandedWaterfall=panel;
  const close=panel.querySelector('button'),select=panel.querySelector('select');
  function toggle(open){
@@ -341,14 +410,14 @@ if(window.FIELD_PUBLIC_READ_ONLY!==true && $('rfNarrow') && $('liveViewer')){
  trigger.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();toggle(true);}};
  close.onclick=()=>toggle(false);
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden)toggle(false);});
- select.onchange=()=>{narrowMeasure=select.value;panel.querySelector('small').textContent=narrowMeasure==='sweep'?'−80 to −40 dB · One row per receiver sweep':'−80 to −40 dB · Left-edge marks indicate missing data';renderRF();};
+ select.onchange=()=>{narrowMeasure=select.value;panel.querySelector('small').textContent=narrowMeasure==='waterfall'?'−80 to −40 dB · 60 seconds · 9 lines/s':narrowMeasure==='sweep'?'−80 to −40 dB · One row per receiver sweep':'−80 to −40 dB · Left-edge marks indicate missing data';renderRF();};
  new ResizeObserver(drawExpandedWaterfall).observe(panel);
 }
 function paintRF(id,data){const palette=rfPalette();for(const id of ['rfOverlay','sessionLabel','sessionStatus'])$(id).style.color=palette.ink;$('rfOverlay').style.background='transparent';const canvas=$(id);if(canvas.closest('#liveTelemetry')){const target=Math.max(140,Math.round(canvas.clientHeight/Math.max(1,canvas.clientWidth)*canvas.width));if(canvas.height!==target)canvas.height=target;}const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,plotBottom=h-33,plotHeight=plotBottom-35;ctx.clearRect(0,0,w,h);ctx.font='20px "IBM Plex Mono", monospace';ctx.fillStyle=palette.ink;const range=data?.range_hz,values=data?.maximum_db||data?.average_db;const age=Math.max(0,rfNow()-(data?.timestamp||0)),fresh=age<5;if(!range||!Array.isArray(values)){ctx.fillText((id==='rfNarrow'?'Narrow band':'Wide band')+' · waiting for receiver',0,70);return false}if(id==='rfNarrow'&&values.length)return paintNarrowWaterfall(ctx,data,w,h,palette.ink);ctx.fillText((range[0]/1e6).toFixed(0)+'–'+(range[1]/1e6).toFixed(0)+' MHz',0,22);ctx.textAlign='right';const displayed=[];for(let x=0;x<w;x++){let peak=-Infinity;for(let i=Math.floor(x*values.length/w);i<Math.max(Math.floor(x*values.length/w)+1,Math.floor((x+1)*values.length/w));i++)if(typeof values[i]==='number'&&Number.isFinite(values[i]))peak=Math.max(peak,values[i]);if(Number.isFinite(peak))displayed.push(peak);}const axis=rfDisplayScale(id,displayed,performance.now()/1000,fresh);ctx.fillText(axis.high.toFixed(1)+' dB',w,22);ctx.fillText(axis.low.toFixed(1)+' dB',w,h-8);ctx.textAlign='left';ctx.strokeStyle=palette.ink;ctx.lineWidth=2;for(const y of [35,(35+plotBottom)/2,plotBottom]){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}ctx.strokeStyle=palette.ink;ctx.lineWidth=2;ctx.beginPath();let pen=false;const plotWidth=w;for(let x=0;x<plotWidth;x++){const start=Math.floor(x*values.length/plotWidth),end=Math.max(start+1,Math.floor((x+1)*values.length/plotWidth));let peak=-Infinity;for(let i=start;i<end;i++){const v=values[i];if(typeof v==='number'&&Number.isFinite(v))peak=Math.max(peak,v)}if(!Number.isFinite(peak)){pen=false;continue}const y=plotBottom-Math.max(0,Math.min(1,(peak-axis.low)/(axis.high-axis.low)))*plotHeight;if(pen)ctx.lineTo(x,y);else{ctx.moveTo(x,y);pen=true}}ctx.stroke();if(id==='rfWide')paintRFContext(ctx,range,plotWidth,plotHeight);if(!fresh){ctx.fillStyle=palette.ink;ctx.fillText('Last reading '+Math.floor(age)+'s ago · reconnecting',0,h-8)}return fresh}
 async function pollRF(){if(mode!=='live'||rfPolling)return;rfPolling=true;try{const data=await api('/api/live/rf',undefined,window.FIELD_PUBLIC_READ_ONLY===true?45000:4000);if(Number.isInteger(data.local_hour))rfLocalHour=data.local_hour;if(Number.isFinite(data.server_epoch)){rfServerEpoch=data.server_epoch;rfServerReceived=performance.now()}for(const role of ['narrow','wide'])if(data.receivers?.[role])rfLast[role]=data.receivers[role];renderRF()}catch{renderRF(true)}finally{rfPolling=false}}
 setInterval(pollRF,1000);
 function animateWaterfall(){
- if(!document.hidden && mode==='live' && narrowMeasure==='sweep' && rfLast.narrow?.sweeps){
+ if(!document.hidden && mode==='live' && (narrowMeasure==='waterfall'||narrowMeasure==='sweep') && rfLast.narrow){
   if(expandedWaterfall && !expandedWaterfall.hidden)drawExpandedWaterfall();
   else{
    const canvas=$('rfNarrow'),ctx=canvas.getContext('2d'),ink=rfPalette().ink;

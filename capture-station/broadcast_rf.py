@@ -1,5 +1,5 @@
 """Transparent broadcast spectrum overlay matching the camera page's plots."""
-from bisect import bisect_right
+import numpy as np
 from datetime import datetime, timezone
 import base64
 import io,json,math,os,threading,time
@@ -44,29 +44,31 @@ class SpectrumOverlay:
    elif light<.45:self.bright=False
   return (17,17,17,255) if self.bright else (255,255,255,255)
  def ingest_sweeps(self,batch):
-  key=(batch['bins'],batch['rows'][-1][0])
-  if getattr(self,'sweep_key',None)==key:return
-  rows=getattr(self,'sweep_rows',[])
-  incoming=batch['rows']
-  last=rows[-1][0] if rows else None
-  if not last or self.sweep_key[0]!=key[0] or not any(stamp==last for stamp,_ in incoming):
-   rows=[];last=None
-   newest=datetime.fromisoformat(key[1]).replace(tzinfo=timezone.utc).timestamp()
-   self.sweep_offset=batch['timestamp']-newest
-  rows=(rows+[(stamp,base64.b64decode(payload)) for stamp,payload in incoming if last is None or stamp>last])[-420:]
-  times=[datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc).timestamp() for stamp,_ in rows]
-  image=Image.frombytes('L',(key[0],len(rows)),b''.join(raw for _,raw in reversed(rows)))
-  strip=image.point([max(0,round((i-1)*255/254)) for i in range(256)])
-  self.sweep_snapshot=(times,strip,self.sweep_offset);self.sweep_rows=rows;self.sweep_key=key
+  display=batch.get('display') or {}
+  end=display.get('end_slot')
+  if end is None or end<=getattr(self,'display_end',-1):return
+  with Image.open(io.BytesIO(base64.b64decode(display['png']))) as source:
+   image=source.convert('L')
+  data=image.crop((1,0,image.width,image.height)).point([max(0,round((i-1)*255/254)) for i in range(256)])
+  missing=image.crop((0,0,1,image.height)).point([180]+[0]*255)
+  self.display_end=end
+  # Reserve the first two output pixels for missing intervals. Keep the
+  # strongest measured cell in every frequency/time footprint of the encoder.
+  bins=np.asarray(data)
+  x=np.arange(228)*data.width//228
+  by_frequency=np.maximum.reduceat(bins,x,axis=1)
+  groups=((end-np.arange(data.height))*213)//540
+  starts=np.r_[0,1+np.flatnonzero(np.diff(groups))]
+  levels=np.maximum.reduceat(by_frequency,starts,axis=0)
+  gaps=np.maximum.reduceat(np.asarray(missing),starts,axis=0)
+  alpha=Image.fromarray(np.column_stack((gaps,gaps,levels)))
+  self.sweep_snapshot=(int(groups[0]),alpha)
  def scroll_frame(self,ink,now,size):
-  times,strip,offset=self.sweep_snapshot;target=now-offset-2.2
-  index=bisect_right(times,target)-1
-  tinted=Image.new('RGBA',size)
-  if index<0:return tinted
-  fraction=(target-times[index])/(times[index+1]-times[index]) if index+1<len(times) else 0
-  start=len(times)-1-index-fraction
-  alpha=strip.transform(size,Image.Transform.EXTENT,(0,start,strip.width,start+120),Image.Resampling.NEAREST)
-  tinted.paste(ink,(0,0,*size));tinted.putalpha(alpha)
+  end,alpha=self.sweep_snapshot
+  start=end-(now-2.2)*213/60
+  plot=alpha.transform(size,Image.Transform.EXTENT,(0,start,alpha.width,start+213),Image.Resampling.NEAREST)
+  if start<0:ImageDraw.Draw(plot).rectangle((0,0,1,min(size[1],math.ceil(-start*size[1]/213))-1),fill=180)
+  tinted=Image.new('RGBA',size,ink);tinted.putalpha(plot)
   return tinted
  def render(self,data,frame=None,now=None,standby=False,defer_sweep=False):
   self.active_sweep=None
@@ -86,12 +88,12 @@ class SpectrumOverlay:
    if role=='narrow':
     text(0,top+2,f'{span[0]/1e6:.0f}–{span[1]/1e6:.0f} MHz');text(840,top+2,'Now',right=True)
     batch=row.get('sweeps') or {}
-    if batch.get('rows') and 0<=now-batch.get('timestamp',0)<5:
-     self.ingest_sweeps(batch)
-     self.active_sweep=(ink,batch['timestamp'])
+    self.ingest_sweeps(batch)
+    if hasattr(self,'sweep_snapshot'):
+     self.active_sweep=(ink,self.display_end/9)
      if not defer_sweep:image.paste(self.scroll_frame(ink,now,(840,777)),(0,top+42))
-     text(840,top+845,f"{len(batch['rows'])} sweeps",right=True)
-     text(0,top+845,'Sweep')
+     text(840,top+845,'−60 s',right=True)
+     text(0,top+845,'Waterfall' if now-self.display_end/9<5 else 'Receiver stale')
     else:text(0,top+845,'Waiting for receiver sweeps')
     panel.alpha_composite(image,panel_offset)
     continue
@@ -226,7 +228,7 @@ class OverlayPipe:
  def frame(self):
   base,sweep=self.frame_layers
   now=time.time()
-  if sweep and now-sweep[1]<5:
+  if sweep:
    base=base.copy()
    base.alpha_composite(self.renderer.scroll_frame(sweep[0],now,(230,213)),(LEFT,OUTPUT_HEIGHT-BOTTOM-HEIGHT+52))
   return base.tobytes()
