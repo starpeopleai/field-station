@@ -29,7 +29,7 @@ def timestamp(value):
         return None
 
 
-def distance_miles(center, pad):
+def _coordinates(center, pad):
     try:
         lat1, lon1, lat2, lon2 = (float(point[key]) for point in (center, pad)
                                   for key in ("latitude", "longitude"))
@@ -37,9 +37,28 @@ def distance_miles(center, pad):
         return None
     if not (abs(lat1) <= 90 and abs(lat2) <= 90 and abs(lon1) <= 180 and abs(lon2) <= 180):
         return None
-    a, b = math.radians(lat1), math.radians(lat2)
-    hav = math.sin((b-a)/2)**2 + math.cos(a)*math.cos(b)*math.sin(math.radians(lon2-lon1)/2)**2
+    return math.radians(lat1), math.radians(lat2), math.radians(lon2-lon1)
+
+
+def distance_miles(center, pad):
+    coordinates = _coordinates(center, pad)
+    if coordinates is None:
+        return None
+    a, b, delta = coordinates
+    hav = math.sin((b-a)/2)**2 + math.cos(a)*math.cos(b)*math.sin(delta/2)**2
     return round(3958.7613 * 2 * math.asin(math.sqrt(max(0, min(1, hav)))))
+
+
+def launch_bearing(center, pad):
+    coordinates = _coordinates(center, pad)
+    if coordinates is None:
+        return None
+    a, b, delta = coordinates
+    east = math.sin(delta) * math.cos(b)
+    north = math.cos(a)*math.sin(b) - math.sin(a)*math.cos(b)*math.cos(delta)
+    if math.hypot(east, north) < 1e-12:
+        return None
+    return math.degrees(math.atan2(east, north)) % 360
 
 
 def label(rows, now, center=None):
@@ -88,7 +107,8 @@ def label(rows, now, center=None):
     if not candidates:
         return dict(state="idle", text="No launch scheduled")
     _, net, text, state, country, place, pad = min(candidates, key=lambda item: (item[0], -item[1] if item[0] == 0 else item[1]))
-    return dict(state=state, text=text, country=country, place=place, epoch=net, distance_miles=distance_miles(center, pad))
+    return dict(state=state, text=text, country=country, place=place, epoch=net, distance_miles=distance_miles(center, pad),
+                pad_bearing_deg=launch_bearing(center, pad) if state in ("scheduled", "active", "pending") else None)
 
 
 def _refresh(now):

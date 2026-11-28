@@ -3,6 +3,7 @@ import json,math,time,hashlib
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"shared"))
+from launch_indicator import current as current_launch
 from camera_optics import field_of_view, aircraft_view
 from PIL import Image,ImageDraw,ImageFont
 
@@ -46,8 +47,11 @@ class AircraftOverlay:
   for fraction in (1/3,2/3,1):
    rr=r*fraction;draw.ellipse((cx-rr,cy-rr,cx+rr,cy+rr),outline=faint,width=2)
   draw.line((cx-r,cy,cx+r,cy),fill=faint,width=1);draw.line((cx,cy-r,cx,cy+r),fill=faint,width=1)
+  pad_bearing=current_launch(self.config).get('pad_bearing_deg')
   for label,degrees in [('N',0),('E',90),('S',180),('W',270)]:
-   angle=math.radians(degrees)-heading;draw.text((cx+math.sin(angle)*193,cy-math.cos(angle)*193),label,font=self.small,fill=ink,anchor='mm')
+   angle=math.radians(degrees)-heading
+   label_radius=170 if pad_bearing is not None and math.cos(math.radians(degrees-pad_bearing))>.994 else 193
+   draw.text((cx+math.sin(angle)*label_radius,cy-math.cos(angle)*label_radius),label,font=self.small,fill=ink,anchor='mm')
   draw.ellipse((cx-3,cy-3,cx+3,cy+3),fill=ink)
   if oriented:
    angle=0
@@ -84,6 +88,14 @@ class AircraftOverlay:
    draw.text((460,28),label,font=self.small,fill=ink,anchor='rt')
   draw.text((0,554),'Side view',font=self.font,fill=ink,anchor='lt')
   pitch=fov['elevation_deg']
+  if pad_bearing is not None:
+   angle=math.radians(pad_bearing)-heading
+   x=cx+(r-16)*math.sin(angle);y=cy-(r-16)*math.cos(angle)
+   # Fixed upright silhouette: its position gives the pad bearing.
+   hull=[(0,-15),(4,-10),(6,-4),(6,2),(10,7),(10,12),(4,8),(3,10),(-3,10),(-4,8),(-10,12),(-10,7),(-6,2),(-6,-4),(-4,-10)]
+   draw.polygon([(x+dx,y+dy) for dx,dy in hull],fill=ink)
+   draw.ellipse((x-2,y-6,x+2,y-2),fill=(0,0,0,0))
+   draw.polygon([(x-3,y+12),(x+3,y+12),(x,y+16)],fill=ink)
   detail=f'{pitch:g}° ↑ · {fov["vertical_deg"]:.1f}° FoV' if pitch is not None else 'Set camera elevation'
   draw.text((0,582),detail,font=self.small,fill=ink,anchor='lt')
   side=Image.new('RGBA',(460,540));sd=ImageDraw.Draw(side);x0,y0,w,top=0,502,459,74;scale=w/radius;y_scale=(y0-top)/40000;aspect=y_scale*6076.11549/scale
