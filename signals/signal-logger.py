@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+from collections import deque
 import json
 import math
 import os
@@ -87,10 +89,45 @@ class MinuteAccumulator:
         }
 
 
+class SweepWaterfall:
+    # Render at native bin resolution; byte 0 denotes an unmeasured bin.
+    def __init__(self, low, width, bins):
+        self.low, self.high = low, low + width * bins
+        self.width, self.bins = width, bins
+        self.stamp = None
+        self.rows = deque(maxlen=120)
+        self.pixels = bytearray(bins)
+
+    def add(self, stamp, low, width, powers):
+        if width != self.width:
+            self.width = width
+            self.bins = math.ceil((self.high - self.low) / width)
+            self.stamp = None
+            self.rows.clear()
+        if stamp != self.stamp:
+            if self.stamp is not None and any(self.pixels):
+                self.rows.append([self.stamp, base64.b64encode(self.pixels).decode('ascii')])
+            self.stamp = stamp
+            self.pixels = bytearray(self.bins)
+        for offset, value in enumerate(powers):
+            i = (low + offset * width + width // 2 - self.low) // self.width
+            if self.low <= low + offset * width + width // 2 < self.high:
+                self.pixels[i] = 1 + round(254 * max(0, min(1, (value + 80) / 40)))
+
+    def publish(self, directory, timestamp):
+        if self.rows:
+            path = directory / 'waterfall.tmp'
+            path.write_text(json.dumps(dict(timestamp=timestamp, low_hz=self.low,
+                bin_width_hz=self.width, bins=self.bins, rows=list(self.rows)), separators=(',', ':')))
+            path.replace(directory / 'waterfall.json')
+
+
 class Logger:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.stop = False
+        self.waterfall = (SweepWaterfall(args.low_hz, args.bin_width, math.ceil((args.high_hz-args.low_hz)/args.bin_width))
+                          if args.output.name == 'narrow' and getattr(args,'source','sweep') == 'sweep' else None)
         self.live = MinuteAccumulator(utc_minute(), args.low_hz, args.high_hz, args.bin_width)
         self.live_deadline = time.monotonic() + 1
         self.process: subprocess.Popen[str] | None = None
@@ -145,6 +182,8 @@ class Logger:
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
             temporary.replace(path)
+            if self.waterfall:
+                self.waterfall.publish(path.parent, record['timestamp'])
         except OSError as error:
             print(f"Live snapshot failed: {error}", file=sys.stderr)
         self.live = MinuteAccumulator(utc_minute(), self.args.low_hz, self.args.high_hz, self.args.bin_width)
@@ -209,6 +248,8 @@ class Logger:
             if row_width <= 0 or not all(math.isfinite(value) for value in powers):
                 continue
             expected = max(0, (row_high - row_low) // row_width)
+            if self.waterfall:
+                self.waterfall.add(fields[0]+' '+fields[1], row_low, row_width, powers[:expected])
             self.accumulator.add(row_low, row_width, powers[:expected])
             self.live.add(row_low, row_width, powers[:expected])
             if time.monotonic() >= self.live_deadline:

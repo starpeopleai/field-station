@@ -1,4 +1,5 @@
 """Transparent broadcast spectrum overlay matching the camera page's plots."""
+import base64
 import io,json,math,os,threading,time
 from pathlib import Path
 from urllib.request import urlopen
@@ -39,32 +40,13 @@ class SpectrumOverlay:
    if light>.65:self.bright=True
    elif light<.45:self.bright=False
   return (17,17,17,255) if self.bright else (255,255,255,255)
- def waterfall(self,ink,row,now):
-  values=row.get('average_power_db') or []
-  span=tuple(row['range_hz'])
-  if getattr(self,'waterfall_span',None)!=span:
-   self.waterfall_span=span;self.waterfall_rows={};self.waterfall_start=int(now)
-  second=int(now);timestamp=row.get('timestamp')
-  self.waterfall_rows={t:v for t,v in self.waterfall_rows.items() if second-60<t<=second}
-  if finite(timestamp) and 0<=second-int(timestamp)<5:
-   stamp=int(timestamp)
-   if stamp not in self.waterfall_rows:
-    measured=[v for v in values if finite(v)]
-    if measured:
-     opacity=[]
-     for x in range(min(840,len(values))):
-      width=min(840,len(values))
-      v=max((v for v in values[x*len(values)//width:(x+1)*len(values)//width] if finite(v)),default=None)
-      strength=max(0,min(1,(v+80)/40)) if finite(v) else 0
-      opacity.append(round(255*strength))
-     strip=Image.new('L',(len(opacity),1));strip.putdata(opacity)
-     self.waterfall_rows[stamp]=strip.resize((828,1),Image.Resampling.NEAREST)
-  plot=Image.new('L',(840,60))
-  for t in range(max(self.waterfall_start,second-59),second+1):
-   strip=self.waterfall_rows.get(t)
-   if strip is None:plot.paste(210,(0,second-t,7,second-t+1))
-   else:plot.paste(strip,(12,second-t))
-  tinted=Image.new('RGBA',(840,777),ink);tinted.putalpha(plot.resize(tinted.size,Image.Resampling.NEAREST))
+ def waterfall(self,ink,batch):
+  rows=batch['rows']
+  raw=b''.join(base64.b64decode(encoded) for _,encoded in reversed(rows))
+  native=Image.frombytes('L',(batch['bins'],len(rows)),raw)
+  opacity=native.point([max(0,round((i-1)*255/254)) for i in range(256)])
+  tinted=Image.new('RGBA',(840,777),ink)
+  tinted.putalpha(opacity.resize(tinted.size,Image.Resampling.NEAREST))
   return tinted
  def render(self,data,frame=None,now=None,standby=False):
   now=time.time() if now is None else now;ink=(155,201,140,255) if standby else self.palette(frame)
@@ -82,10 +64,12 @@ class SpectrumOverlay:
     text(0,top+55,('Narrow band' if index==0 else 'Wide band')+' · waiting for receiver');panel.alpha_composite(image,panel_offset);continue
    if role=='narrow':
     text(0,top+2,f'{span[0]/1e6:.0f}–{span[1]/1e6:.0f} MHz');text(840,top+2,'Now',right=True)
-    image.paste(self.waterfall(ink,row,now),(0,top+42))
-    for y in (42,430,819):draw.line((0,top+y,839,top+y),fill=(*ink[:3],89),width=2)
-    text(840,top+845,'−60 s',right=True)
-    text(0,top+845,('Average power' if row.get('average_power_db') else 'Awaiting power data') if current else 'Receiver stale')
+    batch=row.get('sweeps') or {}
+    if batch.get('rows') and 0<=now-batch.get('timestamp',0)<5:
+     image.paste(self.waterfall(ink,batch),(0,top+42))
+     text(840,top+845,f"{len(batch['rows'])} sweeps",right=True)
+     text(0,top+845,'Sweep')
+    else:text(0,top+845,'Waiting for receiver sweeps')
     panel.alpha_composite(image,panel_offset)
     continue
    displayed=[]
@@ -198,6 +182,11 @@ class OverlayPipe:
   while not self.stop.is_set():
    try:data=json.loads(self.rf_path.read_text())
    except (OSError,ValueError):data={}
+   try:
+    batch=json.loads((self.rf_path.parent/'narrow'/'waterfall.json').read_text())
+    narrow=data.get('receivers',{}).get('narrow',{})
+    if narrow.get('range_hz',[None])[0]==batch.get('low_hz'):narrow['sweeps']=batch
+   except (OSError,ValueError,KeyError):pass
    frame=None;standby=False
    try:
     if self.camera:raw,standby=self.camera.current()
