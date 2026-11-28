@@ -65,7 +65,7 @@ def export(root,app,public):
  if needle not in src:raise ValueError('Export contract changed')
  exec(compile(src.replace(needle,"if row['kind'] in ('detection','review','video','preserved')"),str(detection_library.__file__),'exec'),detection_library.__dict__)
  rows=detection_library.listing(root,wait=True,export=True)
- fields=('id','kind','video_id','sample_id','created','label','human_reviewed','image_url','frame_url','model_label','starred')
+ fields=('id','kind','video_id','sample_id','created','label','object_type','satellite_prediction','human_reviewed','image_url','frame_url','model_label','starred')
  rows=[{k:r[k] for k in fields if k in r} for r in rows]
  # Archive links are derived from publication receipts, not arbitrary user URLs.
  from archive_links import attach

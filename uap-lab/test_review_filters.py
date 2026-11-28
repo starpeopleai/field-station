@@ -11,7 +11,7 @@ class FilterTests(unittest.TestCase):
      self.assertEqual(rows,expected)
  def test_contextual_counts(self):
   rows,counts=select(self.rows,'anomalous','needs_review')
-  self.assertEqual(counts,{'classification':{'all':2,'anomalous':1,'not_anomalous':1},'review_status':{'all':2,'needs_review':1,'human_reviewed':1}})
+  self.assertEqual(counts,{'classification':{'all':2,'anomalous':1,'not_anomalous':1,'satellite':0},'review_status':{'all':2,'needs_review':1,'human_reviewed':1}})
  def test_bad_filters_rejected(self):
   for classification,status in [('unknown','all'),('all','unreviewed')]:
    with self.assertRaises(ValueError):select(self.rows,classification,status)
