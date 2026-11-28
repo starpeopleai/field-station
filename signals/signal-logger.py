@@ -109,7 +109,7 @@ class SweepWaterfall:
             for i, count in enumerate(self.counts):
                 if count:
                     db = 10 * math.log10(self.energy[i] / count)
-                    row[i] = 1 + round(254 * max(0, min(1, (db + 80) / 40)))
+                    row[i] = 1 + round(254 * max(0, min(1, (db + 88) / 68)))
             self.display_rows.append((self.slot, bytes(row)))
         self.slot = slot
         self.energy = [0.0] * self.bins
@@ -130,7 +130,7 @@ class SweepWaterfall:
                 image.putpixel((0, y), 255)
         encoded = io.BytesIO()
         image.save(encoded, format='PNG', compress_level=1)
-        return dict(end_slot=end, fps=9, png=base64.b64encode(encoded.getvalue()).decode('ascii'))
+        return dict(end_slot=end, fps=9, levels_db=[-88,-20], png=base64.b64encode(encoded.getvalue()).decode('ascii'))
 
     def add(self, stamp, low, width, powers):
         if width != self.width:
@@ -161,7 +161,7 @@ class SweepWaterfall:
             previous = json.loads(path.read_text())
             display = previous['display']
             end = display['end_slot']
-            if previous['low_hz'] != self.low or previous['bin_width_hz'] != self.width or not 0 <= now - end / 9 < 64:
+            if display.get('levels_db') != [-88,-20] or previous['low_hz'] != self.low or previous['bin_width_hz'] != self.width or not 0 <= now - end / 9 < 64:
                 return
             with Image.open(io.BytesIO(base64.b64decode(display['png']))) as image:
                 if image.size != (self.bins + 1, 576):

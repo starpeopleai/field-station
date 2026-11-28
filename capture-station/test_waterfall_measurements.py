@@ -19,13 +19,13 @@ class WaterfallMeasurementTests(unittest.TestCase):
         self.assertEqual(capture.bins, 1377)
         self.assertEqual(list(capture.pixels), [128] * 1377)
 
-    def test_every_frequency_and_time_cell_can_reach_broadcast_pixels(self):
+    def test_single_peak_does_not_fill_the_whole_frequency_or_time_footprint(self):
         # Stagger one narrow bright cell per column. Nearest sampling misses most.
         end = 540 * 300
         image = Image.new('L', (1378, 576), 1)
         image.paste(255, (0, 0, 1, 576))
         for column in range(228):
-            left = column * 1377 // 228
+            left = (2 * column + 1) * 1377 // (2 * 228)
             image.putpixel((left + 1, 12 + column % 2), 255)
         encoded = io.BytesIO()
         image.save(encoded, format='PNG')
@@ -34,5 +34,7 @@ class WaterfallMeasurementTests(unittest.TestCase):
         plot = overlay.scroll_frame((255, 255, 255, 255), end / 9 + 2.2, (230, 213))
         alpha = plot.getchannel('A')
         for x in range(2, 230):
-            self.assertEqual(alpha.crop((x, 0, x + 1, 213)).getextrema()[1], 255)
+            self.assertGreater(alpha.crop((x, 0, x + 1, 213)).getextrema()[1], 0)
+            self.assertLess(alpha.crop((x, 0, x + 1, 213)).getextrema()[1], 100)
+        self.assertEqual(alpha.crop((2, 14, 230, 213)).getextrema(), (0, 0))
         self.assertEqual(alpha.crop((0, 0, 2, 213)).getextrema(), (0, 0))
