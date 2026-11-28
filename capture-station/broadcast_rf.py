@@ -40,11 +40,10 @@ class SpectrumOverlay:
    elif light<.45:self.bright=False
   return (17,17,17,255) if self.bright else (255,255,255,255)
  def waterfall(self,ink,row,now):
-  from statistics import median
-  values=row.get('maximum_db') or row['average_db']
+  values=row.get('average_db') or []
   span=tuple(row['range_hz'])
   if getattr(self,'waterfall_span',None)!=span:
-   self.waterfall_span=span;self.waterfall_rows={};self.waterfall_floor=None
+   self.waterfall_span=span;self.waterfall_rows={};self.waterfall_start=int(now)
   second=int(now);timestamp=row.get('timestamp')
   self.waterfall_rows={t:v for t,v in self.waterfall_rows.items() if second-60<t<=second}
   if finite(timestamp) and 0<=second-int(timestamp)<5:
@@ -52,17 +51,19 @@ class SpectrumOverlay:
    if stamp not in self.waterfall_rows:
     measured=[v for v in values if finite(v)]
     if measured:
-     if self.waterfall_floor is None:self.waterfall_floor=median(measured)+3
      opacity=[]
      for x in range(min(840,len(values))):
       width=min(840,len(values))
       v=max((v for v in values[x*len(values)//width:(x+1)*len(values)//width] if finite(v)),default=None)
-      strength=max(0,min(1,(v-self.waterfall_floor)/24)) if finite(v) else 0
-      opacity.append(round(255*strength**1.65))
+      strength=max(0,min(1,(v+80)/40)) if finite(v) else 0
+      opacity.append(round(255*strength))
      strip=Image.new('L',(len(opacity),1));strip.putdata(opacity)
-     self.waterfall_rows[stamp]=strip.resize((840,1),Image.Resampling.NEAREST)
+     self.waterfall_rows[stamp]=strip.resize((828,1),Image.Resampling.NEAREST)
   plot=Image.new('L',(840,60))
-  for t,strip in self.waterfall_rows.items():plot.paste(strip,(0,second-t))
+  for t in range(max(self.waterfall_start,second-59),second+1):
+   strip=self.waterfall_rows.get(t)
+   if strip is None:plot.paste(210,(0,second-t,7,second-t+1))
+   else:plot.paste(strip,(12,second-t))
   tinted=Image.new('RGBA',(840,777),ink);tinted.putalpha(plot.resize(tinted.size,Image.Resampling.NEAREST))
   return tinted
  def render(self,data,frame=None,now=None,standby=False):
@@ -84,7 +85,7 @@ class SpectrumOverlay:
     image.paste(self.waterfall(ink,row,now),(0,top+42))
     for y in (42,430,819):draw.line((0,top+y,839,top+y),fill=(*ink[:3],89),width=2)
     text(840,top+845,'−60 s',right=True)
-    if not current:text(0,top+845,'Receiver stale')
+    text(0,top+845,'Average' if current else 'Receiver stale')
     panel.alpha_composite(image,panel_offset)
     continue
    displayed=[]
