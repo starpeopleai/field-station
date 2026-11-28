@@ -27,3 +27,12 @@ class LaunchClockTests(unittest.TestCase):
     def test_most_recent_confirmed_launch_wins(self):
         second = dict(self.row, net=(self.launch + timedelta(minutes=15)).astimezone().isoformat())
         self.assertEqual(label([self.row, second], self.launch.timestamp()+1800)["text"], "Launched 15 minutes ago")
+
+    def test_pad_bearing_across_dateline_and_expiry(self):
+        center = {'latitude': 0, 'longitude': 179}
+        row = dict(self.row, pad={'latitude': '0', 'longitude': '-179'})
+        now = self.launch.timestamp()
+        self.assertAlmostEqual(label([row], now, center)['pad_bearing_deg'], 90)
+        self.assertIsNone(label([row], now+7200, center).get('pad_bearing_deg'))
+        for pad in (center, {}, {'latitude': 'nan', 'longitude': 0}):
+            self.assertIsNone(label([dict(row,pad=pad)], now, center)['pad_bearing_deg'])

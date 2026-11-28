@@ -51,6 +51,53 @@
  }
  const viewer=document.querySelector('#liveViewer');
  if(viewer){
+  const launchBadge=document.createElement('div');
+  launchBadge.style.cssText='display:flex;align-items:center;gap:4px;font-size:12px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums';
+  launchBadge.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.8"/><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M12 4.25L13.75 6.5L14.75 9V11.5L17 14.25V16.25L13.75 14.75L13.5 15.5H10.5L10.25 14.75L7 16.25V14.25L9.25 11.5V9L10.25 6.5Z M13.25 9.25a1.25 1.25 0 1 0-2.5 0a1.25 1.25 0 1 0 2.5 0Z M10.5 16.75h3L12 19.75Z"/><path class="launch-slash" d="M5 5L19 19"/></svg>';
+  const symbol=launchBadge.querySelector('svg');
+  symbol.setAttribute('width','18');symbol.setAttribute('height','18');
+  const caption=document.createElement('span');
+  const lines=document.createElement('span'),distance=document.createElement('span');
+  lines.style.display='grid';lines.append(caption,distance);launchBadge.append(lines);
+  const weather=document.getElementById('stationWeather');
+  const unavailable=weather?.querySelector('svg')?.cloneNode(true);
+  if(weather && unavailable){
+   unavailable.setAttribute('viewBox','0 0 24 24');
+   unavailable.setAttribute('aria-hidden','true');
+   unavailable.style.cssText='width:17.6px;height:17.6px;flex:none';
+   unavailable.querySelector('path').setAttribute('d',weather.dataset.unknownPath || 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM9.5 9a2.5 2.5 0 1 1 4 2c-1.2.9-1.5 1.3-1.5 2.5M12 17h.01');
+   launchBadge.prepend(unavailable);
+   const stack=document.createElement('span');
+   stack.style.cssText='display:inline-grid;grid-template-columns:18px auto;column-gap:8px;row-gap:3px;align-items:center';
+   for(const row of [launchBadge,weather]){
+    Object.assign(row.style,{display:'grid',gridTemplateColumns:'subgrid',gridColumn:'1 / -1',columnGap:'inherit',alignItems:'center'});
+   }
+   for(const icon of [symbol,unavailable,weather.querySelector('svg')]){
+    Object.assign(icon.style,{width:'18px',height:'18px',justifySelf:'center'});
+   }
+   const divider=document.createElement('span');
+   divider.setAttribute('aria-hidden','true');
+   divider.style.cssText='grid-column:1 / -1;height:1px;background:currentColor;opacity:.4';
+   stack.className='camera-launch-weather';
+   // 1280 × 720 broadcast safe area. Weather sits 25 px higher with a county label.
+   Object.assign(stack.style,{position:'absolute',left:'2.34375%',bottom:'6.25%',zIndex:'3',pointerEvents:'none',textAlign:'left'});
+   viewer.append(stack);stack.append(launchBadge,divider,weather);
+
+  }
+  const showLaunch=data=>{
+   const stack=launchBadge.parentElement;
+   if(stack)stack.style.bottom=viewer.querySelector('#cameraLocation')?.textContent.trim()?'6.25%':'2.78%';
+   const active=['scheduled','active','pending'].includes(data?.state);
+   const unknown=!data?.state || data.state==='unknown';
+   symbol.style.display=unknown?'none':'';
+   if(unavailable)unavailable.style.display=unknown?'block':'none';
+   symbol.querySelector('.launch-slash').style.display=active?'none':'';
+   caption.textContent=[data?.text||'Launch data unavailable',active && (data?.place || data?.country)].filter(Boolean).join(' in ');
+   const miles=data?.distance_miles;
+   distance.hidden=!active || !Number.isInteger(miles);
+   distance.textContent=distance.hidden?'':miles.toLocaleString('en-US')+' '+(miles===1?'mile':'miles')+' from your location';
+  };
+  showLaunch();
   const panel=document.createElement('section');panel.className='air-radar';panel.setAttribute('aria-label','Nearby aircraft');
   panel.innerHTML='<div class="air-radar-heading" style="align-items:flex-start"><div><span>Air traffic</span><div class="air-radar-camera" style="font-size:10px;margin-top:3px" hidden></div></div><div style="text-align:right"><span class="air-radar-state" role="status">Connecting…</span><div class="air-radar-fov-count" style="font-size:10px;margin-top:3px" title="Estimated aircraft inside both horizontal and vertical camera angles; not a visual identification." hidden></div></div></div><div class="air-radar-stage"><span class="air-radar-radius"></span><canvas width="520" height="520" role="img" aria-label="North-up aircraft radar with direction-of-travel arrows"></canvas><div class="air-radar-tip" hidden></div></div><canvas class="air-radar-side" width="520" height="300" role="img" aria-label="Side view of aircraft elevation and camera vertical field of view"></canvas><div class="air-radar-terrain" style="font-size:9px;margin:0 0 6px"><a href="https://open-meteo.com/en/docs/elevation-api" target="_blank" rel="noopener noreferrer" style="color:inherit" hidden>Terrain: Copernicus / Open-Meteo</a></div><div class="air-radar-footer"><span class="air-radar-center"></span><a href="https://adsb.fi/" target="_blank" rel="noopener noreferrer">adsb.fi ↗</a></div>';
   viewer.append(panel);
@@ -59,7 +106,7 @@
   const rf=document.querySelector('#rfOverlay');
   const column=document.createElement('div');column.id='liveTelemetry';viewer.append(column);if(rf)column.append(rf);column.append(panel);
   if(rf){const controls=document.createElement('div');controls.className='rf-overlay rf-controls-column';viewer.append(controls);const placeControls=()=>{const header=document.querySelector('.station-header');const divider=document.querySelector('.station-page-title');if(divider)controls.style.width=Math.max(140,divider.getBoundingClientRect().left-controls.getBoundingClientRect().left)+'px';controls.style.top=Math.max(12,Math.max(header?.getBoundingClientRect().bottom||48,window.innerWidth<=600?(document.querySelector('#liveStatus')?.getBoundingClientRect().bottom||0):0)-viewer.getBoundingClientRect().top+12)+'px';};placeControls();const header=document.querySelector('.station-header');if(header){const observer=new ResizeObserver(placeControls);observer.observe(header);const brand=header.querySelector('.station-brand');if(brand)observer.observe(brand);}document.fonts?.ready.then(placeControls);window.addEventListener('resize',placeControls);const groupControls=()=>{for(const child of [...rf.children])if(child!==controls&&!child.matches('.rf-heading,canvas'))controls.append(child);};groupControls();new MutationObserver(groupControls).observe(rf,{childList:true});}
-  function ink(){const color=rf?.style.color||'#fff';panel.style.color=color;const controls=viewer.querySelector('.rf-controls-column');if(controls)controls.style.color=color;draw();}
+  function ink(){const color=rf?.style.color||'#fff';panel.style.color=color;const context=viewer.querySelector('.camera-launch-weather');if(context)context.style.color=color;const controls=viewer.querySelector('.rf-controls-column');if(controls)controls.style.color=color;draw();}
   if(rf)new MutationObserver(ink).observe(rf,{attributes:true,attributeFilter:['style']});
   const radians=n=>n*Math.PI/180;
   function position(a,c){
@@ -102,7 +149,12 @@
    }
    for(const fraction of [1/3,2/3,1]){ctx.globalAlpha=.32;ctx.beginPath();ctx.arc(cx,cy,r*fraction,0,Math.PI*2);ctx.stroke();}
    ctx.globalAlpha=.24;ctx.beginPath();ctx.moveTo(cx-r,cy);ctx.lineTo(cx+r,cy);ctx.moveTo(cx,cy-r);ctx.lineTo(cx,cy+r);ctx.stroke();ctx.globalAlpha=1;
-   for(const [label,degrees] of [['N',0],['E',90],['S',180],['W',270]]){const angle=radians(degrees)-heading;ctx.fillText(label,cx+Math.sin(angle)*242,cy-Math.cos(angle)*242+6);}
+   const padBearing=requestFailed?null:latest?.launch_indicator?.pad_bearing_deg;
+   for(const [label,degrees] of [['N',0],['E',90],['S',180],['W',270]]){
+    const angle=radians(degrees)-heading;
+    const radius=Number.isFinite(padBearing)&&Math.cos(radians(degrees-padBearing))>.994?209:242;
+    ctx.fillText(label,cx+Math.sin(angle)*radius,cy-Math.cos(angle)*radius+6);
+   }
    ctx.beginPath();ctx.arc(cx,cy,3,0,Math.PI*2);ctx.fill();
    const range=latest?.radius_nm||(15/1.150779448);ctx.font=(canvas.clientWidth<180?'24':'16')+'px "IBM Plex Mono", monospace';panel.querySelector('.air-radar-radius').textContent=Math.round(range*1.150779448)+' mi radius';
    if(Number.isFinite(latest?.camera_azimuth_deg)){const angle=0,x=cx+Math.sin(angle)*r,y=cy-Math.cos(angle)*r;ctx.save();ctx.setLineDash([8,7]);ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(x,y);ctx.stroke();ctx.restore();ctx.textAlign='left';ctx.font='20px \"IBM Plex Mono\", monospace';cameraInfo.textContent='Camera '+latest.camera_azimuth_deg+'°'+(fov?' · '+fov.focal_length_mm+' mm':'');cameraInfo.hidden=false;}
@@ -136,6 +188,12 @@
     for(const {x,y,landmark} of marks){ctx.save();ctx.translate(x,y);ctx.rotate(Math.PI/4);ctx.strokeRect(-5,-5,10,10);ctx.restore();points.push({x,y,landmark});}
 
    }
+   if(!requestFailed && Number.isFinite(padBearing)){
+    const angle=radians(padBearing)-heading;
+    ctx.save();ctx.translate(cx+(r-18)*Math.sin(angle),cy-(r-18)*Math.cos(angle));
+    const rocket=new Path2D('M0 -15 L4 -10 6 -4 6 2 10 7 10 12 4 8 3 10 -3 10 -4 8 -10 12 -10 7 -6 2 -6 -4 -4 -10 Z M-3 12 L3 12 0 16 Z');
+    rocket.moveTo(2,-4);rocket.arc(0,-4,2,0,2*Math.PI);ctx.fill(rocket,'evenodd');ctx.restore();
+   }
    if(latest?.status!=='available'){drawSide(fov,[],range,color,false);return;}
    const now=Date.now()/1000;const fresh=(latest.aircraft||[]).filter(a=>now-a.position_epoch>=0&&now-a.position_epoch<=30);state.textContent=requestFailed?'Reconnecting…':now-latest.sampled_epoch>30?'Feed delayed':fresh.length+' aircraft'+(latest.faa_live?' · FAA '+fresh.filter(a=>a.faa).length:'');
    const rows=fov?fresh.map(a=>({a,view:aircraftView(a,fov)})).filter(r=>r.view.distance<=range):[];
@@ -165,7 +223,7 @@
    ));
    return match?.label || location.resolved_address || location.address || '';
   }
-  async function refresh(){clearTimeout(timer);if(busy)return;busy=true;try{latest=await api('/api/air-traffic');requestFailed=false;state.textContent=latest.status==='available'?(latest.aircraft.length+' aircraft'):latest.status==='stale'?'Feed delayed':latest.status==='waiting'?'Updating center…':'Unavailable';center.textContent=centerLabel(latest.center,latest.landmarks);center.title=center.textContent;canvas.setAttribute('aria-label',`${Number.isFinite(latest.camera_azimuth_deg)?'Camera-up':'North-up'} aircraft radar. ${state.textContent}. Arrows show reported ground track.`);canvas.title=latest.camera_fov?`Estimated view: ${latest.camera_fov.horizontal_deg.toFixed(1)}° horizontal × ${latest.camera_fov.vertical_deg.toFixed(1)}° vertical. Shaded wedge shows projected bearings across the radar range; Side view accounts for estimated aircraft elevation; boxes indicate estimated matches in both dimensions.`:'';}catch(e){requestFailed=true;state.textContent='Reconnecting…';}finally{busy=false;draw();timer=setTimeout(refresh,requestFailed?2500:latest?.faa_live?2000:5000);}}
+  async function refresh(){clearTimeout(timer);if(busy)return;busy=true;try{latest=await api('/api/air-traffic');showLaunch(latest.launch_indicator);requestFailed=false;state.textContent=latest.status==='available'?(latest.aircraft.length+' aircraft'):latest.status==='stale'?'Feed delayed':latest.status==='waiting'?'Updating center…':'Unavailable';center.textContent=centerLabel(latest.center,latest.landmarks);center.title=center.textContent;canvas.setAttribute('aria-label',`${Number.isFinite(latest.camera_azimuth_deg)?'Camera-up':'North-up'} aircraft radar. ${state.textContent}. Arrows show reported ground track.`);canvas.title=latest.camera_fov?`Estimated view: ${latest.camera_fov.horizontal_deg.toFixed(1)}° horizontal × ${latest.camera_fov.vertical_deg.toFixed(1)}° vertical. Shaded wedge shows projected bearings across the radar range; Side view accounts for estimated aircraft elevation; boxes indicate estimated matches in both dimensions.`:'';}catch(e){requestFailed=true;state.textContent='Reconnecting…';}finally{busy=false;draw();timer=setTimeout(refresh,requestFailed?2500:latest?.faa_live?2000:5000);}}
   window.addEventListener('camera-fov-preview',draw);
   window.addEventListener('radar-center-changed',()=>{latest=null;draw();refresh();});document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});ink();refresh();setInterval(draw,1000);
  }

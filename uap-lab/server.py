@@ -171,7 +171,10 @@ class Handler(BaseHTTPRequestHandler):
                     from email_review import folder_for
                     folder=folder_for(lab.DATA,q['id'][0]);event=lab.read(folder/'event.json',{})
                     result=air_traffic.detection(lab.DATA.parent,folder,event)
-                else:result=air_traffic.live(lab.DATA.parent)
+                else:
+                    from launch_indicator import current as launch_status
+                    result=air_traffic.live(lab.DATA.parent)
+                    result['launch_indicator']=launch_status(result.get('center'))
                 self.json(result);return
             if p=='/api/service-health':self.json(dict(ready=True,instance=INSTANCE));return
             if p=='/training':
