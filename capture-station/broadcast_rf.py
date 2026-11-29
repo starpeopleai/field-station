@@ -176,11 +176,23 @@ class OverlayPipe:
   text_x=right-math.ceil(max(draw.textlength(line,font=font) for line in [*lines,weather]))
   icon_x=text_x-31
   top=26;launch_height=max(22,15*len(lines))
-  for i,line in enumerate(lines):
-   draw.text((text_x,top+launch_height/2+(i-(len(lines)-1)/2)*15),line,font=font,anchor='lm',fill=ink)
   icon_y=top+(launch_height-22)//2
-  if launch['state']=='unknown':draw.bitmap((icon_x,icon_y),location.icons[-1],fill=ink)
-  else:canvas.alpha_composite(self.launch_icons[('active' if active else 'idle',ink)],(icon_x,icon_y))
+  if launch['state']=='unknown':
+   mask=location.icons[-1]
+   draw.bitmap((icon_x,icon_y),mask,fill=ink)
+  else:
+   icon=self.launch_icons[('active' if active else 'idle',ink)]
+   mask=icon.getchannel('A')
+   canvas.alpha_composite(icon,(icon_x,icon_y))
+  # Center the visible glyphs across all lines on the visible icon.
+  icon_bounds=mask.getbbox() or (0,0,22,22)
+  ink_center=icon_y+(icon_bounds[1]+icon_bounds[3])/2
+  bounds=[font.getbbox(line,anchor='ls') for line in lines]
+  first=min(i*15+box[1] for i,box in enumerate(bounds))
+  last=max(i*15+box[3] for i,box in enumerate(bounds))
+  baseline=round(ink_center-(first+last)/2)
+  for i,line in enumerate(lines):
+   draw.text((text_x,baseline+i*15),line,font=font,anchor='ls',fill=ink)
   divider=top+launch_height+4
   draw.line((icon_x,divider,right,divider),fill=(*ink[:3],100),width=1)
   weather_y=divider+5
