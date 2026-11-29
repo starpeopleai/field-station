@@ -127,7 +127,8 @@
    for(const element of [viewer,contextStack,...obstacles])observer.observe(element);
    window.addEventListener('resize',placeContext);placeContext();
   }
-  function ink(){const color=rf?.style.color||'#fff';panel.style.color=color;const context=viewer.querySelector('.camera-launch-weather');if(context)context.style.color=color;const controls=viewer.querySelector('.rf-controls-column');if(controls)controls.style.color=color;draw();}
+  const telemetryHeader=document.getElementById('systemTemperature')?.closest('.station-header');
+  function ink(){const color=rf?.style.color||'#fff';panel.style.color=color;telemetryHeader?.style.setProperty('--camera-overlay-color',color);const context=viewer.querySelector('.camera-launch-weather');if(context)context.style.color=color;const controls=viewer.querySelector('.rf-controls-column');if(controls)controls.style.color=color;draw();}
   if(rf)new MutationObserver(ink).observe(rf,{attributes:true,attributeFilter:['style']});
   const radians=n=>n*Math.PI/180;
   function position(a,c){
