@@ -99,8 +99,13 @@ def discovery_keys(data,cache,cutoff):
         # The UI cache is advisory, never a source of deletion authorization.
         try:rows=read(cache_path(data),{}).get('items',[])
         except (OSError,ValueError):rows=[]
-        keys.update(r['id'] for r in rows if r.get('kind')=='detection' and not r.get('human_reviewed') and r.get('label')=='not_anomalous')
-        keys.update(r[0] for r in cache.execute('SELECT id FROM features'))
+        keys.update(r['id'] for r in rows if r.get('kind')=='detection' and not r.get('human_reviewed') and r.get('label')=='not_anomalous' and r.get('created',float('inf'))>cutoff)
+        # Creation time is immutable. Keep legacy feature hints with no inventory
+        # record, but don't revisit footage that predates the last queue clear.
+        cache.execute('CREATE TABLE IF NOT EXISTS inventory(id TEXT PRIMARY KEY, stamp INTEGER, row TEXT)')
+        keys.update(r[0] for r in cache.execute(
+            "SELECT f.id FROM features f LEFT JOIN inventory i ON i.id=f.id "
+            "WHERE i.row IS NULL OR json_extract(i.row,'$.created')>?",(cutoff,)))
         cache.execute('CREATE TABLE IF NOT EXISTS discovery_cursor (id INTEGER PRIMARY KEY, boundary TEXT)')
         old=cache.execute('SELECT boundary FROM discovery_cursor WHERE id=1').fetchone()
         boundary=json.loads(old[0]) if old and old[0] else None
@@ -190,10 +195,13 @@ def run(data,settings,now,apply):
     resume=[r for r in rows if r.get('resume')]
     fresh=[r for r in rows if not r.get('resume') and now-r['created']<settings['grace_seconds']]
     mature=[r for r in rows if not r.get('resume') and now-r['created']>=settings['grace_seconds']]
-    fresh_bytes=sum(r['bytes'] for r in fresh)
-    keep=select(mature,max(0,settings['max_items']-len(fresh)),max(0,settings['max_bytes']-fresh_bytes))
+    leases=read(data/'review-leases.json',{})
+    inspected=[r for r in mature if leases.get(r['id'],0)>now]
+    mature=[r for r in mature if leases.get(r['id'],0)<=now]
+    reserved=fresh+inspected
+    keep=select(mature,max(0,settings['max_items']-len(reserved)),max(0,settings['max_bytes']-sum(r['bytes'] for r in reserved)))
     victims=resume+[r for r in mature if r['id'] not in keep]
-    result=dict(epoch=now,enabled=True,applied=apply,policy=settings,eligible=len(rows),eligible_bytes=sum(r['bytes'] for r in rows),fresh=len(fresh),planned=len(victims),deleted=0,unlinked_bytes=0,deferred=0,errors=errors)
+    result=dict(epoch=now,enabled=True,applied=apply,policy=settings,eligible=len(rows),eligible_bytes=sum(r['bytes'] for r in rows),fresh=len(fresh),inspected=len(inspected),planned=len(victims),deleted=0,unlinked_bytes=0,deferred=0,errors=errors)
     if not apply:return result
     audit=data/'negative-backlog-history';audit.mkdir(exist_ok=True)
     receipt=audit/(str(time.time_ns())+'.jsonl')
