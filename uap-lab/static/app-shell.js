@@ -249,6 +249,24 @@
  syncChrome(readChrome());
  chromeToggle.onchange=()=>setChrome(chromeToggle.checked);
  window.addEventListener('storage',e=>{if(e.key===chromeKey||e.key===null)syncChrome(readChrome());});
+ const fadeLabel=document.createElement('label');
+ fadeLabel.className='settings-option';
+ fadeLabel.innerHTML='<span>Dim camera overlays when idle</span><input id="fadeCameraOverlays" type="checkbox" role="switch">';
+ chromeHelp.after(fadeLabel);
+ const fadeToggle=fadeLabel.querySelector('input'),fadeKey='field-station.fade-camera-overlays';
+ function applyFade(enabled){
+  fadeToggle.checked=enabled;
+  document.body.dataset.cameraFade=enabled?'on':'off';
+  if(!enabled)document.body.classList.remove('chrome-idle');
+  window.dispatchEvent(new Event('camera-fade-change'));
+ }
+ function readFade(){try{return localStorage.getItem(fadeKey)!=='off';}catch{return true;}}
+ applyFade(readFade());
+ fadeToggle.onchange=()=>{
+  try{localStorage.setItem(fadeKey,fadeToggle.checked?'on':'off');}catch{}
+  applyFade(fadeToggle.checked);
+ };
+ window.addEventListener('storage',e=>{if(e.key===fadeKey||e.key===null)applyFade(readFade());});
  const camera=document.getElementById('liveViewer');
  if(camera){
   const canRestore=()=>chromeToggle.checked&&document.body.classList.contains('live-mode')&&!document.querySelector('dialog[open]');

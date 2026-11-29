@@ -36,3 +36,22 @@ class LaunchClockTests(unittest.TestCase):
         self.assertIsNone(label([row], now+7200, center).get('pad_bearing_deg'))
         for pad in (center, {}, {'latitude': 'nan', 'longitude': 0}):
             self.assertIsNone(label([dict(row,pad=pad)], now, center)['pad_bearing_deg'])
+
+    def test_local_evening_window_and_radar_distance(self):
+        now = self.launch.replace(hour=16, minute=0)
+        target = now + timedelta(hours=8, minutes=26)
+        center = dict(latitude=37.5, longitude=-122.3)
+        nearby = dict(self.row, status={"id": 1}, net=target.isoformat(),
+                      window_start=(now+timedelta(hours=4)).isoformat(),
+                      window_end=(target+timedelta(minutes=13)).isoformat(),
+                      pad=dict(latitude=34.63, longitude=-120.61,
+                               location={"name": "Vandenberg SFB, CA, USA"}))
+        earlier = dict(self.row, status={"id": 1}, net=(now+timedelta(hours=3)).isoformat(),
+                       pad=dict(latitude=38.8, longitude=111.6))
+        for precision in ("HR", "MIN"):
+            remote = dict(earlier, net_precision={"abbrev": precision})
+            result = label([remote, nearby], now.timestamp(), center)
+            self.assertEqual(result["place"], "Vandenberg SFB")
+            self.assertEqual(result["text"], "Launch in 08:26")
+        tomorrow = dict(nearby, window_start=target.isoformat())
+        self.assertEqual(label([tomorrow], now.timestamp(), center)["state"], "idle")

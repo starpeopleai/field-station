@@ -15,7 +15,7 @@ const fixture={token:'test',free_bytes:100000,labels:['anomalous','bird'],videos
 const context={performance:{now:()=>1000},URLSearchParams,location:{search:"",href:"http://station/"},CustomEvent:class{},console,AbortController,Date,Math,Number,Map,Set,Uint8Array,Promise,
  document:{querySelector:()=>null,getElementById:id=>{assert(nodes[id],id);return nodes[id]},createElement:element,createTextNode:v=>v,createDocumentFragment:element,addEventListener:noop,body:element(),activeElement:null},
  window:{addEventListener:noop,dispatchEvent:noop},localStorage:{getItem:()=>null,setItem:noop,removeItem:noop},
- ResizeObserver:class{observe(){}},setTimeout:()=>1,clearTimeout:noop,setInterval:noop,
+ requestAnimationFrame:noop,ResizeObserver:class{observe(){}},setTimeout:()=>1,clearTimeout:noop,setInterval:noop,
  fetch:async(path,options={})=>{let data;
   if(options.method==='POST'){posts.push({path,body:JSON.parse(options.body)});if(path.endsWith('/start')){if(failStart)return {ok:false,json:async()=>({error:'Capture unavailable'})};active={id:'session-1',rf_records:2}}else if(path.endsWith('/stop'))active=null;data={};}
   else if(path==='/api/state')data=fixture;
@@ -62,7 +62,7 @@ async function settle(){for(let i=0;i<30;i++)await Promise.resolve()}
  assert.equal(nodes.rfOverlay.style.color,color);assert.equal(nodes.rfOverlay.style.background,'transparent');
  }
  sampleCanvas.getContext=()=>{throw Error('Blocked pixel access')};
- vm.runInContext("rfSampleTime=0;paintRF('rfNarrow',null)",context);assert.equal(nodes.rfOverlay.style.color,'#ffffff');
+ vm.runInContext("rfSampleTime=0;paintRF('rfNarrow',null)",context);assert.equal(nodes.rfOverlay.style.color,'#111111','Keep the last measured contrast when a camera sample is unavailable');
  for(const [width,height] of [[1280,800],[390,844],[1920,1080],[2000,800]]){
  nodes.liveViewer.getBoundingClientRect=()=>({width,height});vm.runInContext('fitLiveStage()',context);
  const stageWidth=parseFloat(nodes.liveStage.style.width),stageHeight=parseFloat(nodes.liveStage.style.height);

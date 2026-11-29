@@ -74,6 +74,12 @@ def label(rows, now, center=None):
         status = (row.get("status") or {}).get("id")
         reported = status in (3, 4, 6, 7, 9)
         precise = precision in ("SEC", "MIN")
+        start = timestamp(row.get("window_start"))
+        end = timestamp(row.get("window_end"))
+        # A local evening window can target liftoff just after midnight.
+        in_window_today = (start is not None and end is not None and start <= net <= end
+                           and end >= now and datetime.fromtimestamp(start).date() <= today
+                           <= datetime.fromtimestamp(end).date())
         if reported:
             if not precise or not net <= now < net + POST_LAUNCH_SECONDS:
                 continue
@@ -85,7 +91,7 @@ def label(rows, now, center=None):
             else:
                 text = "Launched 1 hour ago"
             rank, state = 0, "active"
-        elif datetime.fromtimestamp(net).date() != today:
+        elif datetime.fromtimestamp(net).date() != today and not in_window_today:
             continue
         elif status in (1, 2, 8) and precise and net > now:
             minutes = math.ceil((net - now) / 60)
@@ -102,12 +108,17 @@ def label(rows, now, center=None):
         locality = site.get("city") or site.get("locality") or ""
         if country == "New Zealand" and "mahia peninsula" in (site.get("name") or "").lower().replace("ā", "a"):
             locality = "Māhia"
+        if not locality and site.get("name"):
+            locality = site["name"].split(",")[0].strip()
         place = ", ".join(filter(None, (locality, country)))
-        candidates.append((rank, net, text, state, country, place, pad))
+        miles = distance_miles(center, pad)
+        priority = (max(1, rank), miles if miles is not None else math.inf,
+                    rank, -net if reported else net)
+        candidates.append((priority, net, text, state, country, place, pad, miles))
     if not candidates:
         return dict(state="idle", text="No launch scheduled")
-    _, net, text, state, country, place, pad = min(candidates, key=lambda item: (item[0], -item[1] if item[0] == 0 else item[1]))
-    return dict(state=state, text=text, country=country, place=place, epoch=net, distance_miles=distance_miles(center, pad),
+    _, net, text, state, country, place, pad, miles = min(candidates, key=lambda item: item[0])
+    return dict(state=state, text=text, country=country, place=place, epoch=net, distance_miles=miles,
                 pad_bearing_deg=launch_bearing(center, pad) if state in ("scheduled", "active", "pending") else None)
 
 

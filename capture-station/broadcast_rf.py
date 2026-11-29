@@ -1,5 +1,4 @@
 """Transparent broadcast spectrum overlay matching the camera page's plots."""
-import numpy as np
 from datetime import datetime, timezone
 import base64
 import io,json,math,os,threading,time
@@ -51,22 +50,17 @@ class SpectrumOverlay:
    image=source.convert('L')
   data=image.crop((1,0,image.width,image.height)).point([max(0,round((i-1)*255/254)) for i in range(256)])
   missing=image.crop((0,0,1,image.height)).point([180]+[0]*255)
+  self.scan_stamps=display.get("stamps") if display.get("mode")=="iq_survey" else None
   self.display_end=end
-  # Reserve the first two output pixels for missing intervals. Keep the
-  # strongest measured cell in every frequency/time footprint of the encoder.
-  bins=np.asarray(data)
-  x=np.arange(228)*data.width//228
-  by_frequency=np.maximum.reduceat(bins,x,axis=1)
-  groups=((end-np.arange(data.height))*213)//540
-  starts=np.r_[0,1+np.flatnonzero(np.diff(groups))]
-  levels=np.maximum.reduceat(by_frequency,starts,axis=0)
-  gaps=np.maximum.reduceat(np.asarray(missing),starts,axis=0)
-  alpha=Image.fromarray(np.column_stack((gaps,gaps,levels)))
-  self.sweep_snapshot=(int(groups[0]),alpha)
+  # Resize each frequency line on its own. Time rows remain independent.
+  alpha=Image.new('L',(230,data.height))
+  alpha.paste(data.resize((228,data.height),Image.Resampling.BOX),(2,0))
+  alpha.paste(missing.resize((2,data.height),Image.Resampling.NEAREST),(0,0))
+  self.sweep_snapshot=(end,alpha)
  def scroll_frame(self,ink,now,size):
   end,alpha=self.sweep_snapshot
-  start=end-(now-2.2)*213/60
-  plot=alpha.transform(size,Image.Transform.EXTENT,(0,start,alpha.width,start+213),Image.Resampling.NEAREST)
+  start=0 if getattr(self,"scan_stamps",None) else end-math.floor((now-2.2)*9)
+  plot=alpha.transform(size,Image.Transform.EXTENT,(0,start,230,start+213),Image.Resampling.NEAREST)
   if start<0:ImageDraw.Draw(plot).rectangle((0,0,1,min(size[1],math.ceil(-start*size[1]/213))-1),fill=180)
   tinted=Image.new('RGBA',size,ink);tinted.putalpha(plot)
   return tinted
@@ -90,10 +84,11 @@ class SpectrumOverlay:
     batch=row.get('sweeps') or {}
     self.ingest_sweeps(batch)
     if hasattr(self,'sweep_snapshot'):
-     self.active_sweep=(ink,self.display_end/9)
+     measured=self.scan_stamps[0] if self.scan_stamps else self.display_end/9
+     self.active_sweep=(ink,measured)
      if not defer_sweep:image.paste(self.scroll_frame(ink,now,(840,777)),(0,top+42))
-     text(840,top+845,'−60 s',right=True)
-     text(0,top+845,'Waterfall' if now-self.display_end/9<5 else 'Receiver stale')
+     text(840,top+845,('−%d s'%round(measured-self.scan_stamps[min(212,len(self.scan_stamps)-1)])) if self.scan_stamps else '−24 s',right=True)
+     text(0,top+845,'Waterfall' if now-measured<5 else 'Receiver stale')
     else:text(0,top+845,'Waiting for receiver sweeps')
     panel.alpha_composite(image,panel_offset)
     continue
