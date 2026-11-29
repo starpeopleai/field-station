@@ -85,7 +85,7 @@ def event_reviews(data,key):
  except (OSError,ValueError,KeyError,TypeError):paths=list(examples.glob('*/review.json'))
  return [r for p in paths if (r:=json.loads(p.read_text())).get('event_id')==key]
 
-def detail(data,key):
+def detail(data,key,playback_only=False):
  from review_prewarm import activate
  folder=folder_for(data,key)
  activate(data,key,folder)
@@ -101,13 +101,15 @@ def detail(data,key):
   if error_path.stat().st_mtime_ns >= (folder/'review-clip.json').stat().st_mtime_ns and time.time()-error_path.stat().st_mtime<60:
    failure=json.loads(error_path.read_text())
    if failure.get('state')=='error':clip=failure
+ playback=dict({k:v for k,v in clip.items() if k!='timeline'},frame_times=[p['time'] for p in clip.get('timeline',[])])
+ if playback_only:return dict(event=dict(bounds=e['bounds']),clip=playback)
  annotations=[]
  for row in event_reviews(data,key):
   row['label']=canonical_label(row.get('label'))
   if row.get('event_id')==key and not row.get('deleted'):annotations.append(dict(row,sample_id=row.get('sample_id',row['event_id']),review_clip_time=row.get('review_clip_time',clip.get('event_time',0))))
  completion=folder/'review-completion.json';finished=json.loads(completion.read_text()) if completion.exists() else {}
  completed=finished.get('completed',False) and finished.get('annotation_revision')==annotation_revision(data,key)
- return dict(completed=completed,id=key,event=e,bounds=e['bounds'],label='anomalous',clip=dict({k:v for k,v in clip.items() if k!='timeline'},frame_times=[p['time'] for p in clip.get('timeline',[])]),annotations=sorted(annotations,key=lambda a:(a['review_clip_time'],a['reviewed_epoch'])),labels=sorted(LABELS|{'not_anomalous'}))
+ return dict(completed=completed,id=key,event=e,bounds=e['bounds'],label='anomalous',clip=playback,annotations=sorted(annotations,key=lambda a:(a['review_clip_time'],a['reviewed_epoch'])),labels=sorted(LABELS|{'not_anomalous'}))
 
 def save_review(data,body):
  import av

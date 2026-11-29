@@ -184,7 +184,16 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/email-review':
                 from sustained_motion import playback_url
                 from email_review import detail,prepare
-                key=q['id'][0];info=detail(lab.DATA,key)
+                key=q['id'][0]
+                if q.get('playback')==['1'] and not q.get('asset'):
+                    info=detail(lab.DATA,key,playback_only=True)
+                    if info['clip']['state']=='preparing':
+                        def prepare_playback():
+                            try:prepare(lab.DATA,key)
+                            except Exception:pass  # prepare records the failure for the next poll.
+                        threading.Thread(target=prepare_playback,daemon=True).start()
+                    self.json(info);return
+                info=detail(lab.DATA,key)
                 info['continuous_video_url']=playback_url(lab.DATA,lab.STATION,info['event'])
                 from starred_trim import context_editor
                 info['continuous_trim_url']=context_editor(lab.DATA,key)

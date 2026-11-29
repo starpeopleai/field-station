@@ -23,7 +23,7 @@ function drawHover(){
 }
 function status(text,error=false){const stageStatus=document.querySelector('#stage-status'),target=ready?statusEl:stageStatus;statusEl.hidden=true;stageStatus.hidden=true;target.textContent=text;target.hidden=!text;target.classList.toggle('error',error)}
 function frameAt(t){const times=data?.clip?.frame_times||[];let lo=0,hi=times.length-1;while(lo<=hi){const mid=(lo+hi)>>1;if(times[mid]<=t+.001)lo=mid+1;else hi=mid-1}return times[Math.max(0,hi)]??t}
-function draw(){ctx.clearRect(0,0,canvas.width,canvas.height);ctx.lineWidth=3*canvas.width/Math.max(1,canvas.getBoundingClientRect().width);const t=frameAt(video.currentTime);for(const a of annotations){if(a.sample_id!==selectedId&&Math.abs(a.review_clip_time-t)<.003){ctx.strokeStyle='#62e0e6';ctx.strokeRect(...a.bounds)}}if(box){ctx.strokeStyle='#ffdc00';ctx.strokeRect(...box)}document.querySelector('#time').textContent=t.toFixed(3)+' s';scrub.value=pendingSeek??video.currentTime;document.querySelector('#selection').textContent=box?(selectedId?'Editing: ':'New object: ')+box.map(Math.round).join(', ')+' (native pixels)':'Click to place a fixed-size box. Drag to reposition. Saved boxes are cyan.';const save=document.querySelector('#save');save.disabled=busy||!ready||!box||!video.paused||video.seeking;save.textContent=selectedId?'Update annotation':'Add annotation';if(window.formationDraw?.(t))zoomCanvas.hidden=true;else drawHover()}
+function draw(){ctx.clearRect(0,0,canvas.width,canvas.height);ctx.lineWidth=3*canvas.width/Math.max(1,canvas.getBoundingClientRect().width);const t=frameAt(video.currentTime);for(const a of annotations){if(a.sample_id!==selectedId&&Math.abs(a.review_clip_time-t)<.003){ctx.strokeStyle='#62e0e6';ctx.strokeRect(...a.bounds)}}if(box){ctx.strokeStyle='#ffdc00';ctx.strokeRect(...box)}document.querySelector('#time').textContent=t.toFixed(3)+' s';scrub.value=pendingSeek??video.currentTime;document.querySelector('#selection').textContent=box?(selectedId?'Editing: ':'New object: ')+box.map(Math.round).join(', ')+' (native pixels)':'Click to place a fixed-size box. Drag to reposition. Saved boxes are cyan.';const save=document.querySelector('#save');save.disabled=!token||busy||!ready||!box||!video.paused||video.seeking;save.textContent=selectedId?'Update annotation':'Add annotation';if(window.formationDraw?.(t))zoomCanvas.hidden=true;else drawHover()}
 let renderHandle=null,lastRenderedTime=-1,pendingSeek=null;
 function stopAnimation(){if(renderHandle!==null){if(video.cancelVideoFrameCallback)video.cancelVideoFrameCallback(renderHandle);else cancelAnimationFrame(renderHandle);renderHandle=null;}}
 function animate(){renderHandle=null;if(video.paused)return;if(stopAtTrimEnd())return;const t=frameAt(video.currentTime);if(t!==lastRenderedTime){lastRenderedTime=t;draw();}renderHandle=video.requestVideoFrameCallback?video.requestVideoFrameCallback(animate):requestAnimationFrame(animate);}
@@ -68,7 +68,20 @@ function loadReviewStars(info){
 
 function listing(){document.querySelector('#count').textContent=annotations.length;const list=document.querySelector('#annotations');list.replaceChildren();if(!annotations.length){list.textContent='No saved annotations yet.';return}for(const a of [...annotations].sort((a,b)=>a.review_clip_time-b.review_clip_time)){const row=document.createElement('div');row.className='annotation';row.dataset.sampleId=a.sample_id;const text=document.createElement('span');text.textContent=a.review_clip_time.toFixed(3)+' s · '+displayLabel(a.label);const edit=document.createElement('button');edit.textContent='Jump / edit';edit.onclick=()=>choose(a);const remove=document.createElement('button');remove.textContent='Remove';remove.onclick=async()=>{try{await request('/api/email-review/delete',{id,sample_id:a.sample_id});annotations=annotations.filter(v=>v.sample_id!==a.sample_id);if(selectedId===a.sample_id){selectedId=null;box=null}showCompletion(true);loadTrim();listing();draw();status('Annotation removed; review history retained.')}catch(e){status(e.message,true)}};row.append(text);if(window.FIELD_PUBLIC_READ_ONLY!==true){const star=document.createElement('button');bindReviewStar(star,a.sample_id);row.append(star);}row.append(edit,remove);list.append(row)}paintReviewStars()}
 if(recordingAsset)video.src=playbackUrl;
-async function load(){if(loadingData)return;loadingData=true;try{const r=await fetch('/api/email-review?'+recordingQuery);data=await r.json();if(!r.ok)throw Error(data.error);token=data.token;const continuous=document.getElementById('continuousVideo');continuous.hidden=!data.continuous_video_url;if(data.continuous_video_url)continuous.href=data.continuous_video_url;if(data.continuous_trim_url){continuous.hidden=false;continuous.textContent='Play continuous recording';continuous.href=data.continuous_trim_url;}
+async function load(){if(loadingData)return;loadingData=true;try{
+ if(!recordingAsset&&!token&&data?.clip?.state!=='ready'){
+  const response=await fetch('/api/email-review?playback=1&'+recordingQuery);
+  const playback=await response.json();
+  if(!response.ok)throw Error(playback.error);
+  data=playback;
+  if(data.clip.state!=='ready'){
+   status(data.clip.error||'Preparing the surrounding video…',!!data.clip.error);
+   if(!data.clip.error)setTimeout(load,1000);
+   return;
+  }
+  video.src=playbackUrl;
+ }
+ const r=await fetch('/api/email-review?'+recordingQuery);data=await r.json();if(!r.ok)throw Error(data.error);token=data.token;const continuous=document.getElementById('continuousVideo');continuous.hidden=!data.continuous_video_url;if(data.continuous_video_url)continuous.href=data.continuous_video_url;if(data.continuous_trim_url){continuous.hidden=false;continuous.textContent='Play continuous recording';continuous.href=data.continuous_trim_url;}
  if(recordingAsset){continuous.hidden=false;continuous.textContent='Review detection';continuous.href='/review-detection?id='+encodeURIComponent(id);}loadReviewStars(data);if(data.clip.state!=='ready'){status(data.clip.error||(data.clip.phase==='playback'?'Preparing playback…':'Preparing the surrounding video…'),!!data.clip.error);if(!data.clip.error)setTimeout(load,1000);return}annotations=data.annotations;listing();showCompletion(data.completed);label.replaceChildren(...data.labels.map(v=>new Option(displayLabel(v),v)));label.value=data.label;if(!video.getAttribute('src'))video.src=playbackUrl;document.querySelector('#play').disabled=false;status('Preparing the surrounding video…');frameReady()}catch(e){status(e.message,true)}finally{loadingData=false}}
 video.addEventListener('loadedmetadata',()=>{canvas.width=video.videoWidth;canvas.height=video.videoHeight;scrub.max=Math.max(0,video.duration-.001);if(data?.clip?.state==='ready'){video.currentTime=data.clip.event_time;box=data.event.bounds}});
 function frameReady(){
@@ -82,7 +95,7 @@ function frameReady(){
  for(const key of ['play','prev','next','scrub','reset','new'])document.getElementById(key).disabled=false;
  status('');draw();updatePlayerRange();updateTrimButtons();
 }
-video.addEventListener('loadeddata',frameReady);video.addEventListener('seeked',()=>{if(pendingSeek!==null){const target=pendingSeek;pendingSeek=null;if(Math.abs(video.currentTime-target)>.001){video.currentTime=target;return;}}if(!ready)frameReady();else draw()});
+video.addEventListener('canplay',()=>{if(!ready)frameReady()});video.addEventListener('loadeddata',frameReady);video.addEventListener('seeked',()=>{if(pendingSeek!==null){const target=pendingSeek;pendingSeek=null;if(Math.abs(video.currentTime-target)>.001){video.currentTime=target;return;}}if(!ready)frameReady();else draw()});
 function startVideo(){
  // Keep load/play synchronous with the tap: iOS may decline hidden-media preload.
  if(data?.clip?.state!=='ready'){load();return;}
