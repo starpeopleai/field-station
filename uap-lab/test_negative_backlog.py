@@ -31,6 +31,17 @@ class CleanupTests(unittest.TestCase):
         save(self.data/'email-reviews/training-manifest.json',dict(examples=[]))
         self.env=patch.dict('os.environ',{'XDG_RUNTIME_DIR':str(Path(self.tmp.name)/'runtime')});self.env.start();self.addCleanup(self.env.stop)
         self.events=[]
+    def test_initial_review_snapshot_excludes_concurrent_writers(self):
+        import fcntl
+        from negative_backlog import human_events
+        def read_snapshot(data):
+            with (data/'email-reviews/review.lock').open('a') as writer:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(writer,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return human_events(data)
+        with patch('negative_backlog.human_events',side_effect=read_snapshot) as reader:
+            cycle(self.data,apply=False,now=self.now)
+            reader.assert_called_once()
     def event(self,**extra):
         key=f'{len(self.events)+1:032x}';folder=self.data.parent/'notifications/outbox'/key;folder.mkdir(parents=True)
         e=dict(id=key,created_epoch=self.now-3600+len(self.events),detected_epoch=self.now-3600,classification='not_anomalous',score=.01)

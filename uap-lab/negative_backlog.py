@@ -172,8 +172,15 @@ def cycle(data,apply=False,now=None):
         return result
 
 def run(data,settings,now,apply):
-    root=data.parent/'notifications/outbox';version=review_version(data);reviewed=human_events(data)
-    if version!=review_version(data):return dict(deferred='Reviews changed during discovery')
+    root=data.parent/'notifications/outbox'
+    review_root=data/'email-reviews'
+    review_root.mkdir(exist_ok=True)
+    # The pending marker is written before its annotation. Read both after
+    # active writers commit, and release the shared lock before scanning media.
+    with (review_root/'review.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_SH)
+        version=review_version(data)
+        reviewed=human_events(data)
     retired=read(data/'retired-objects.json',{});retired_keys=set(retired.get('events',[]))
     cache=sqlite3.connect(data/'negative-backlog-features.sqlite',timeout=2)
     try:
