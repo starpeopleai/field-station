@@ -38,6 +38,16 @@ def attach(data,value):
   for row in items:row['model_classifications']=[dict(lane=m['lane'],state='pending') for m in models]
  return value
 
+def requested_results(data,keys):
+ """Refresh requested cards without enumerating the entire object library."""
+ keys=list(dict.fromkeys(keys))
+ if len(keys)>40 or any(len(k)>160 for k in keys):raise ValueError('Too many or invalid score IDs')
+ if not keys:return {}
+ with connect(data) as db:
+  records=db.execute('SELECT row FROM scores WHERE id IN ('+','.join('?' for _ in keys)+')',keys).fetchall()
+ items=[json.loads(row) for (row,) in records]
+ return {r['id']:r['model_classifications'] for r in attach(data,dict(items=items))['items']}
+
 def crop(data,row):
  data=Path(data);q=parse_qs(urlsplit(row['image_url']).query)
  if row['kind']=='preview':

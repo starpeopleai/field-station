@@ -125,6 +125,9 @@ class Handler(BaseHTTPRequestHandler):
                 key=register_review(lab.DATA,lab.STATION,q.get('session',[''])[0])
                 self.send_response(303);self.send_header('Location','/email-review?id='+key);self.send_header('Content-Length','0');self.end_headers();return
             if p=='/api/objects':
+                if 'score_id' in q:
+                    from object_model_scores import requested_results
+                    self.json(requested_results(lab.DATA,q['score_id']));return
                 from detection_library import listing
                 from object_model_scores import decorate
                 value=listing(lab.DATA,q.get('view',['all'])[0],q.get('before',[''])[0],q.get('limit',['100'])[0],classification=q.get('classification',[None])[0],review_status=q.get('review_status',[None])[0],captured_from=q.get('captured_from',[None])[0],captured_to=q.get('captured_to',[None])[0])
