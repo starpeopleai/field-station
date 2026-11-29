@@ -66,6 +66,13 @@ class CleanupTests(unittest.TestCase):
         old,folder=self.event();self.event(created_epoch=self.now)
         save(self.data/'review-leases.json',{old:self.now+500})
         self.assertEqual(self.run_cycle()['deleted'],0);self.assertTrue((folder/'native-object.png').exists())
+    def test_inspected_frames_reserve_space_before_selection(self):
+        key,folder=self.event()
+        self.event()
+        save(self.data/'review-leases.json',{key:self.now+500})
+        result=self.run_cycle()
+        self.assertEqual(result['remaining_estimate'],1)
+        self.assertTrue((folder/'native-object.png').exists())
     def test_review_change_after_planning_aborts_deletion(self):
         self.event();self.event()
         from negative_backlog import select as original
