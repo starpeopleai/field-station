@@ -191,10 +191,10 @@ class Handler(BaseHTTPRequestHandler):
                 asset=q.get('asset',[''])[0]
                 if asset:
                     from starred_trim import binding
-                    from review_playback import frame_times
+                    from review_playback import indexed_times
                     source=binding(lab.DATA,key,asset)
                     if source is None:raise ValueError('Recording unavailable')
-                    times=sorted(frame_times(source))
+                    times=indexed_times(source)
                     if not times:raise ValueError('Recording has no video frames')
                     info['clip']=dict(state='ready',frame_times=times,event_time=times[0])
                     info['annotations']=[]
@@ -287,6 +287,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(dict(state(lab.DATA),token=TOKEN));return
             if p=='/' and q.get('view')==['test']:
                 self.send_response(302);self.send_header('Location','/models');self.send_header('Content-Length','0');self.end_headers();return
+            if p=='/api/state' and q.get('video'):
+                video=lab.review_video(q['video'][0])
+                self.json(dict(token=TOKEN,labels=lab.LABELS,videos=[video] if video else [],
+                               model=None,runs=[],free_bytes=shutil.disk_usage(lab.DATA).free));return
             if p=='/api/state':
                 videos=lab.library_videos()
                 runs=[lab.read(p/'run.json') for p in (lab.DATA/'runs').iterdir() if p.is_dir()]

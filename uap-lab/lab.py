@@ -412,6 +412,19 @@ def start_run(vid,threshold,labels,model=None):
 TRAINING_FOLDER=Path(os.environ.get('UAP_LAB_TRAINING_FOLDER','/home/hackrf/t7/training-data'))
 _INTAKE_LOCK=threading.Lock()
 
+def review_video(vid):
+    """Read one selected recording, including its content-level review decisions."""
+    folder=video_path(vid)
+    video=read(folder/'video.json')
+    if not video or video.get('media_expired'):return None
+    sha=video.get('sha256')
+    video['annotations']=read(folder/'annotations.json',[])
+    review=read(folder/'review.json',{})
+    by_hash=read(DATA/'reviewed-videos.json',{}).get(sha,{})
+    video['review']=max((review,by_hash),key=lambda r:(bool(r.get('completed')),r.get('reviewed_at',0)))
+    video['training_excluded']=bool(read(folder/'training-excluded.json',{}).get('excluded') or sha in read(DATA/'omitted-videos.json',{}))
+    return video
+
 def library_videos():
     """Resolve review/omission history by content, including older per-video records."""
     videos=[];recovered_reviews={};recovered_omissions={}
