@@ -132,6 +132,32 @@
  window.addEventListener('review-filter-change',event=>{view=window.REVIEW_FILTERS.view();dismissed.clear();event.detail.completion=reset();});
 
  let refreshFailed=false;
+ let pollingScores=false;
+ async function refreshVisibleScores(){
+  if(pollingScores||document.hidden)return;
+  const cards=[];
+  for(const node of $('detectionQueue').children){
+   const row=rows.get(node.dataset.id);
+   if(!row||row.kind==='manual_recording'||row.model_classifications?.every(v=>v.state!=='pending'))continue;
+   const rect=node.getBoundingClientRect();
+   if(rect.bottom>0&&rect.top<innerHeight)cards.push([node,row]);
+   if(cards.length===40)break;
+  }
+  if(!cards.length)return;
+  pollingScores=true;
+  try{
+   const query=new URLSearchParams(cards.map(([,row])=>['score_id',row.id]));
+   const results=await api('/api/objects?'+query);
+   for(const [node,row] of cards){
+    const scores=results[row.id];
+    if(!scores||!node.isConnected||rows.get(row.id)!==row)continue;
+    row.model_classifications=scores;
+    node.querySelector('.object-model-results')?.replaceWith(modelResults(row));
+   }
+  }catch{/* Retry on the next poll while the cards remain visible. */}
+  finally{pollingScores=false;}
+ }
+ setInterval(refreshVisibleScores,5000);
  async function refresh(countsOnly=false){
   if(loading)return;loading=true;const rev=version;
   try{
