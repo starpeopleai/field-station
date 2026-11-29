@@ -505,6 +505,8 @@ if __name__=='__main__':
         r=lab.read(p,{})
         if not r.get('detached') and r.get('state') not in ('complete','failed'):r.update(state='failed',error='App restarted before this run finished. Start another test.');lab.save(p,r)
     threading.Thread(target=lab.watch_training_folder,daemon=True).start()
+    from review_prewarm import watch as warm_review_clips
+    threading.Thread(target=warm_review_clips,args=(lab.DATA,),daemon=True).start()
     from model_publisher import ModelPublisher
     PUBLISHER=ModelPublisher()
     if os.environ.get('UAP_LAB_LIVE','1')=='1':

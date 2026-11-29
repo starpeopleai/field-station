@@ -60,6 +60,10 @@ def omit(data,body):
    if not shared:events.add(event)
    save(data/'retired-objects.json',dict(retired,samples=sorted(samples),events=sorted(events),updated_epoch=now))
    if not shared and outbox.exists():
+    from review_prewarm import cache_dir
+    import shutil
+    cached=cache_dir(data)/event
+    if cached.is_dir():shutil.rmtree(cached)
     save(outbox/'label-queue-dismissed.json',dict(dismissed=True,deleted=True,epoch=now))
     save(outbox/'review-completion.json',dict(completed=False,reason='object_deleted',updated_epoch=now))
   else:

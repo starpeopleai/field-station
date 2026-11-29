@@ -22,9 +22,10 @@ def decoded_frames(path):
    result.append(dict(pts_time=float(frame.pts*frame.time_base),data_hash=hashlib.sha256(frame.to_ndarray(format='rgb24').tobytes()).hexdigest()))
  return result
 
-def _prepare(data,key):
- folder=folder_for(data,key);target=folder/'review-clip.json'
- output_dir=media_dir(data,key);output_dir.mkdir(parents=True,exist_ok=True)
+def _prepare(data,key,stage=None):
+ folder=folder_for(data,key) if stage is None else Path(data).parent/'notifications/outbox'/key
+ target=(stage or folder)/'review-clip.json'
+ output_dir=stage or media_dir(data,key);output_dir.mkdir(parents=True,exist_ok=True)
  if output_dir.is_symlink():raise ValueError('Unsafe review media directory')
  if json.loads((folder/'event.json').read_text()).get('kind')=='manual_recording':
   from manual_recordings import prepare_review
@@ -64,7 +65,7 @@ def _prepare(data,key):
   if abs(event_frame['source_pts']-e['pts_seconds'])>.003:raise ValueError('Review clip does not contain the alert frame')
   result=dict(state='ready',event_time=event_frame['time'],timeline=timeline,frames=len(timeline),source_frames_verified=True,verification='unchanged_encoded_slices_sha256',media_storage='runtime' if output_dir!=folder else 'event')
   result.update(build_preview(work/'clip.mp4',work/'playback.mp4'))
-  (work/'clip.mp4').replace(output_dir/'review.mp4');(work/'playback.mp4').replace(output_dir/'playback.mp4');temp_json=folder/'review-clip.tmp';temp_json.write_text(json.dumps(result));temp_json.replace(target)
+  (work/'clip.mp4').replace(output_dir/'review.mp4');(work/'playback.mp4').replace(output_dir/'playback.mp4');temp_json=target.with_suffix('.tmp');temp_json.write_text(json.dumps(result));temp_json.replace(target)
  return result
 
 def event_reviews(data,key):
@@ -85,7 +86,10 @@ def event_reviews(data,key):
  return [r for p in paths if (r:=json.loads(p.read_text())).get('event_id')==key]
 
 def detail(data,key):
- folder=folder_for(data,key);e=json.loads((folder/'event.json').read_text());clip=json.loads((folder/'review-clip.json').read_text()) if (folder/'review-clip.json').exists() else (json.loads((folder/'review-error.json').read_text()) if (folder/'review-error.json').exists() else dict(state='preparing'))
+ from review_prewarm import activate
+ folder=folder_for(data,key)
+ activate(data,key,folder)
+ e=json.loads((folder/'event.json').read_text());clip=json.loads((folder/'review-clip.json').read_text()) if (folder/'review-clip.json').exists() else (json.loads((folder/'review-error.json').read_text()) if (folder/'review-error.json').exists() else dict(state='preparing'))
  preview_available=clip.get('state')=='ready' and (media_dir(data,key)/'playback.mp4').is_file()
  if clip.get('state')=='ready' and not preview_available and not native_path(data,key).is_file():
   retired=json.loads((folder/'local-media-retired.json').read_text()) if (folder/'local-media-retired.json').exists() else {}
@@ -140,6 +144,8 @@ def save_review(data,body):
 def prepare(data,key):
  import fcntl
  folder=folder_for(data,key)
+ from review_prewarm import activate
+ activate(data,key,folder)
  with (folder/'review-build.lock').open('a') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return dict(state='preparing')

@@ -26,6 +26,24 @@ class ReviewPlaybackTests(unittest.TestCase):
   with patch('email_review.store_review',return_value='imported'),patch('email_review.invalidate_event',create=True):
    saved=email_review.save_review(self.data,dict(id=self.key,label='anomalous',time=result['event_time'],bounds=[1,2,8,8]))
   self.assertEqual(saved['review']['bounds'],[1,2,8,8])
+ def test_speculative_review_promotes_verified_clip_without_reencoding(self):
+  from email_review import detail
+  from review_prewarm import warm,cache_dir
+  from review_playback import playback_path
+  self.assertTrue(warm(self.data,self.key))
+  self.assertFalse((self.folder/'review-clip.json').exists())
+  cached=cache_dir(self.data)/self.key
+  preview=(cached/'playback.mp4').read_bytes()
+  with patch('email_review.build_preview',side_effect=AssertionError('unexpected encode')):
+   self.assertEqual(detail(self.data,self.key)['clip']['frames'],30)
+  self.assertFalse(cached.exists())
+  self.assertEqual(playback_path(self.data,self.key).read_bytes(),preview)
+ def test_retired_clip_cannot_be_promoted(self):
+  from review_prewarm import activate,warm
+  warm(self.data,self.key)
+  (self.folder/'local-media-retired.json').write_text('{}')
+  activate(self.data,self.key,self.folder)
+  self.assertFalse((self.folder/'review-clip.json').exists())
  def test_corrupt_source_rejected_before_publication(self):
   from email_review import prepare
   (self.spool/'segment-000000001.mkv').write_bytes(b'bad')
