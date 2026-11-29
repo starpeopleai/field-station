@@ -86,11 +86,17 @@ def event_reviews(data,key):
 
 def detail(data,key):
  folder=folder_for(data,key);e=json.loads((folder/'event.json').read_text());clip=json.loads((folder/'review-clip.json').read_text()) if (folder/'review-clip.json').exists() else (json.loads((folder/'review-error.json').read_text()) if (folder/'review-error.json').exists() else dict(state='preparing'))
- if clip.get('state')=='ready' and not native_path(data,key).is_file():
+ preview_available=clip.get('state')=='ready' and (media_dir(data,key)/'playback.mp4').is_file()
+ if clip.get('state')=='ready' and not preview_available and not native_path(data,key).is_file():
   retired=json.loads((folder/'local-media-retired.json').read_text()) if (folder/'local-media-retired.json').exists() else {}
   message='Video is retained in archive storage; its inspection copy needs restoration.' if retired.get('reason')=='internet_archive_verified' else 'Video was removed by retention; saved training frames remain.'
   clip=dict(clip,state='error',error=message) if (folder/'local-media-retired.json').exists() else dict(clip,state='preparing')
- if clip.get('state')=='ready' and native_path(data,key).is_file() and not (media_dir(data,key)/'playback.mp4').is_file():clip=dict(clip,state='preparing',phase='playback')
+ if clip.get('state')=='ready' and not preview_available:clip=dict(clip,state='preparing',phase='playback')
+ if clip.get('state')=='preparing' and (folder/'review-error.json').is_file() and (folder/'review-clip.json').is_file():
+  error_path=folder/'review-error.json'
+  if error_path.stat().st_mtime_ns >= (folder/'review-clip.json').stat().st_mtime_ns and time.time()-error_path.stat().st_mtime<60:
+   failure=json.loads(error_path.read_text())
+   if failure.get('state')=='error':clip=failure
  annotations=[]
  for row in event_reviews(data,key):
   row['label']=canonical_label(row.get('label'))

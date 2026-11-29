@@ -75,3 +75,14 @@ def pin_segment(source,target):
   if exc.errno!=errno.EXDEV:raise
   # The caller verifies the copied bytes against the recorded SHA-256 before use.
   shutil.copyfile(source,target)
+
+from functools import lru_cache
+
+@lru_cache(maxsize=4)
+def _indexed_times(path, device, inode, size, modified):
+ return sorted(frame_times(path))
+
+def indexed_times(path):
+ path=Path(path)
+ st=path.stat()
+ return _indexed_times(path,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
