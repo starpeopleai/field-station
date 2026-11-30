@@ -29,6 +29,10 @@ def cleared(data,item):
         try:return json.loads(path.read_text())
         except (OSError,ValueError):return {}
     marker=read(Path(data).parent/'notifications/outbox'/key/'label-queue-dismissed.json')
+    if marker.get('dismissed') is True and marker.get('original_unrecoverable') is True:
+        # Only a completed recovery audit may mark a retired detection as terminal.
+        return dict(saved=False,discarded=True,reason='original_unrecoverable',id=key,
+                    request_id=item.get('request_id'),error='Original frame permanently unavailable')
     if (marker.get('dismissed') is not True or marker.get('reason')!='User cleared labeling backlog'
         or not re.fullmatch('[a-f0-9]{32}',str(marker.get('queue_clear_id','')))):return None
     current=read(Path(data)/'email-reviews/examples'/key/'review.json')
