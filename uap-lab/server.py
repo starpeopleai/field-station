@@ -128,9 +128,9 @@ class Handler(BaseHTTPRequestHandler):
                 if 'score_id' in q:
                     from object_model_scores import requested_results
                     self.json(requested_results(lab.DATA,q['score_id']));return
-                from detection_library import listing
+                from detection_library import shared_page
                 from object_model_scores import decorate
-                value=listing(lab.DATA,q.get('view',['all'])[0],q.get('before',[''])[0],q.get('limit',['100'])[0],classification=q.get('classification',[None])[0],review_status=q.get('review_status',[None])[0],captured_from=q.get('captured_from',[None])[0],captured_to=q.get('captured_to',[None])[0])
+                value=shared_page(lab.DATA,q.get('view',['all'])[0],q.get('before',[''])[0],q.get('limit',['100'])[0],classification=q.get('classification',[None])[0],review_status=q.get('review_status',[None])[0],captured_from=q.get('captured_from',[None])[0],captured_to=q.get('captured_to',[None])[0])
                 from label_queue import lease_videos
                 lease_videos(lab.DATA,[r['id'] for r in value.get('items',[]) if r.get('kind')=='detection'])
                 if q.get('captured_from') or q.get('captured_to'):
