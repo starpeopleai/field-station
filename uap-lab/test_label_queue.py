@@ -1,6 +1,7 @@
 import hashlib,io,json,tempfile,unittest
 from pathlib import Path
 from PIL import Image
+import unittest.mock
 import label_queue
 class QueueTests(unittest.TestCase):
  def setUp(self):
@@ -27,6 +28,15 @@ class QueueTests(unittest.TestCase):
   path=self.root/'notifications/outbox'/key/'review-completion.json';first=path.read_bytes()
   self.assertEqual(json.loads(first)['annotation_revision'],annotation_revision(self.data,key))
   label_queue.label(self.data,body);self.assertEqual(path.read_bytes(),first)
+ def test_recovered_thumbnail_must_match_the_original(self):
+  key=f'{3:032x}';folder=self.root/'notifications/outbox'/key
+  recovered=folder/'color-native-object.png'
+  (folder/'native-object.png').rename(recovered)
+  with unittest.mock.patch('review_color.request'):
+   self.assertEqual(label_queue.image_path(self.data,key),recovered)
+   recovered.write_bytes(b'invalid')
+   with self.assertRaisesRegex(ValueError,'Detection image unavailable'):
+    label_queue.image_path(self.data,key)
  def test_cursor_does_not_skip_after_labeling(self):
   first=label_queue.listing(self.data,limit=1)
   label_queue.label(self.data,dict(id=first['items'][0]['id'],label='anomalous',request_id='a'*32))

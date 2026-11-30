@@ -23,6 +23,10 @@ def image_path(data,key,full=False):
  for name in names:
   path=target/name
   if path.is_file() and not path.is_symlink() and path.resolve().parent==target.resolve():return path
+ if not full:
+  recovered=target/'color-native-object.png'
+  if not recovered.is_symlink() and recovered.is_file() and hashlib.sha256(recovered.read_bytes()).hexdigest()==event.get('native_crop_sha256'):
+   return recovered
  raise ValueError('Detection image unavailable')
 
 def detections(data,before='',limit=100,include_obsolete=False):
