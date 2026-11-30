@@ -139,6 +139,27 @@ def current_reviews(rows,records):
  result.extend(reviews.values())
  return sorted(result,key=lambda row:(row['created'],row['id']),reverse=True)
 
+_PAGES_IN_FLIGHT={}
+_PAGE_LOCK=threading.Lock()
+
+def shared_page(data,view,before,limit,**filters):
+ """Concurrent browser polls share one read. Each caller can decorate its own page."""
+ from concurrent.futures import Future
+ from copy import deepcopy
+ key=(str(data),view,before,limit,tuple(sorted(filters.items())))
+ with _PAGE_LOCK:
+  result=_PAGES_IN_FLIGHT.get(key)
+  owner=result is None
+  if owner:
+   result=Future()
+   _PAGES_IN_FLIGHT[key]=result
+ if owner:
+  try:result.set_result(listing(data,view,before,limit,**filters))
+  except Exception as exc:result.set_exception(exc)
+  finally:
+   with _PAGE_LOCK:del _PAGES_IN_FLIGHT[key]
+ return deepcopy(result.result())
+
 def listing(data,view='all',before='',limit=100,wait=False,classification=None,review_status=None,export=False,captured_from=None,captured_to=None):
  from capture_time_filter import bounds,filter_objects
  start,end=bounds(captured_from,captured_to)

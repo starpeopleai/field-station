@@ -14,11 +14,21 @@
  async function api(path,body){try{const r=await fetch(path,{signal:AbortSignal.timeout(path==='/api/objects/labels'?180000:30000),...(body?{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify(body)}:{})});const d=await r.json();if(!r.ok){const error=Error(d.error||'Request failed');error.status=r.status;throw error;}return d;}catch(e){if(e.name==='AbortError'||e.name==='TimeoutError'||e instanceof TypeError){const error=Error(body?'Connection interrupted. Labels will retry; keep this page open until saves are confirmed.':'Connection to the station is delayed. Retrying automatically.');error.transient=true;throw error;}throw e;}}
  let noticeTimer;function notice(text){clearTimeout(noticeTimer);$('queueSaved').textContent=text;$('queueToast').hidden=false;if(!pending.size)noticeTimer=setTimeout(()=>{$('queueToast').hidden=true;},6000);}
  function saving(id){return pending.has(id)&&!pending.get(id).failed;}
- function progress(){if(!pending.size)return;const failed=[...pending.values()].filter(i=>i.failed).length;notice((pending.size-failed)+' waiting for confirmation'+(failed?' · '+failed+' need attention; choose a label on the returned frames to retry.':([...pending.values()].some(i=>i.durable===false)?'. Browser storage unavailable; keep this page open until saves are confirmed.':'. Labels are retained on this device.')));}
+ function progress(){
+  if(!pending.size)return;
+  const items=[...pending.values()],failed=items.filter(i=>i.failed).length;
+  const missing=items.filter(i=>!i.failed&&missingCropFailure(i.error)).length;
+  const waiting=items.length-failed-missing,parts=[];
+  if(waiting)parts.push(waiting+' waiting for confirmation');
+  if(missing)parts.push(missing+' awaiting original frames (labels will retry automatically)');
+  if(failed)parts.push(failed+' need attention; choose a label on the returned frames to retry.');
+  if(items.some(i=>i.durable===false))parts.push('Browser storage unavailable; keep this page open.');
+  notice(parts.join(' · '));
+ }
  function restore(item){dismissed.delete(item.row.id);if(!deletedIds.has(item.row.id)&&matches(item.row)&&!rows.has(item.row.id)){rows.set(item.row.id,item.row);$('detectionQueue').prepend(card(item.row));}$('queueEmpty').hidden=rows.size>0;}
  function storageFailure(message){return /\[Errno (28|69|122)\]|no space left on device|disk quota exceeded/i.test(message||'');}
  function databaseBusy(message){return /database(?: table| schema)? is (?:locked|busy)/i.test(message||'');}
- function missingCropFailure(message){return /\[Errno 2\].*notifications\/outbox\/.*native-object\.png/i.test(message||'');}
+ function missingCropFailure(message){return /Original review image could not be recovered|\[Errno 2\].*notifications\/outbox\/.*native-object\.png/i.test(message||'');}
  function retrySave(item,error,delay=30000){item.failed=false;item.error=error;item.attempts=0;item.retryAt=Date.now()+delay;persist(item);}
  function fail(item,message){item.failed=true;item.error=message;persist(item);restore(item);}
  function matches(row){return window.REVIEW_FILTERS.matches(row);}
@@ -196,7 +206,7 @@
    catch(e){if(databaseBusy(e.message)){for(const [,item] of batch)retrySave(item,e.message,5000);}else if(e.status===403){try{token=(await api('/api/labeled-frames/token')).token;}catch{}}else if(e.status>=400&&e.status<500&&![408,429].includes(e.status)){for(const [,item]of batch)fail(item,e.message);}failures++;break;}
    for(const [id,item]of batch){const result=results.get(item.body.request_id);
     if(result?.discarded){forget(prefix+item.body.request_id);if(item.legacyKey)forget(item.legacyKey);pending.delete(id);rows.delete(id);selected.delete(id);deletedIds.add(id);[...$('detectionQueue').children].find(n=>n.dataset.id===id)?.remove();discarded++;continue;}
-    if(!result?.saved){failures++;if(result?.retryable||databaseBusy(result?.error)||storageFailure(result?.error)){retrySave(item,result?.error);continue;}item.attempts=(item.attempts||0)+1;if(item.attempts>=3)fail(item,result?.error||'Save was not confirmed');continue;}
+    if(!result?.saved){failures++;if(missingCropFailure(result?.error)){retrySave(item,result.error,300000);continue;}if(result?.retryable||databaseBusy(result?.error)||storageFailure(result?.error)){retrySave(item,result?.error);continue;}item.attempts=(item.attempts||0)+1;if(item.attempts>=3)fail(item,result?.error||'Save was not confirmed');continue;}
     forget(prefix+item.body.request_id);if(item.legacyKey)forget(item.legacyKey);pending.delete(id);dismissed.add(id);saved++;
     const row=rows.get(id);if(row){row.label=result.label;row.human_reviewed=true;const old=[...$('detectionQueue').children].find(n=>n.dataset.id===id);if(matches(row)){old?.replaceWith(card(row));}else{old?.remove();rows.delete(id);}}selected.delete(id);
    }
@@ -231,5 +241,5 @@
  // Refresh only when idle; never replace a selection or open inspection.
  setInterval(()=>{if(!document.hidden&&!loading)refresh(rows.size>100||selected.size>0||deleting.size>0||starring.size>0||$('queueFrame').open||window.scrollY>=150||!!document.querySelector('.detection-card:hover,.controls-open'));},15000);
  new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)&&rows.size)load();},{rootMargin:'200px'}).observe($('moreDetections'));
- api('/api/labeled-frames/token').then(async d=>{const cutoff=d.pending_reset?.epoch||0;let discarded=0;for(const [id,item] of pending){if(cutoff&&(!item.body.queued_at||item.body.queued_at<=cutoff)){forget(prefix+item.body.request_id);if(item.legacyKey)forget(item.legacyKey);pending.delete(id);discarded++;}}token=d.token;await renewReviewLease();await reset();progress();if(discarded)notice(discarded+' pending labels discarded as requested');await drain();}).catch(e=>{notice(e.message);});
+ api('/api/labeled-frames/token').then(async d=>{const cutoff=d.pending_reset?.epoch||0;let discarded=0;for(const [id,item] of pending){if(cutoff&&(!item.body.queued_at||item.body.queued_at<=cutoff)){forget(prefix+item.body.request_id);if(item.legacyKey)forget(item.legacyKey);pending.delete(id);discarded++;}}token=d.token;void renewReviewLease();const loadingPage=reset();progress();if(discarded)notice(discarded+' pending labels discarded as requested');await Promise.all([loadingPage,drain()]);}).catch(e=>{notice(e.message);});
 })();
