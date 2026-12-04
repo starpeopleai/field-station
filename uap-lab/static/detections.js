@@ -11,7 +11,31 @@
  window.addEventListener('beforeunload',e=>{if([...pending.values()].some(i=>i.durable===false)){e.preventDefault();e.returnValue='';}});
  const pretty=label=>label==='anomalous'?'Anomalous':'Not Anomalous';
  const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
- async function api(path,body){try{const r=await fetch(path,{signal:AbortSignal.timeout(path==='/api/objects/labels'?180000:30000),...(body?{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify(body)}:{})});const d=await r.json();if(!r.ok){const error=Error(d.error||'Request failed');error.status=r.status;throw error;}return d;}catch(e){if(e.name==='AbortError'||e.name==='TimeoutError'||e instanceof TypeError){const error=Error(body?'Connection interrupted. Labels will retry; keep this page open until saves are confirmed.':'Connection to the station is delayed. Retrying automatically.');error.transient=true;throw error;}throw e;}}
+ async function api(path,body){
+  const read=!body;
+  for(let attempt=0;;attempt++){
+   try{
+    const response=await fetch(path,{
+     signal:AbortSignal.timeout(path==='/api/objects/labels'?180000:30000),
+     ...(body?{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify(body)}:{})
+    });
+    if(!response.ok){
+     const detail=await response.json().catch(()=>({}));
+     const error=Error(detail.error||'Request failed');error.status=response.status;throw error;
+    }
+    return await response.json();
+   }catch(e){
+    const network=e.name==='AbortError'||e.name==='TimeoutError'||e instanceof TypeError;
+    const retryable=network||[502,503,504].includes(e.status);
+    if(read&&retryable&&attempt===0&&navigator.onLine!==false){
+     await new Promise(resolve=>setTimeout(resolve,350));continue;
+    }
+    if(!network)throw e;
+    const error=Error(read?'Connection to the station is delayed. Retrying automatically.':'Connection interrupted. Labels will retry; keep this page open until saves are confirmed.');
+    error.transient=true;throw error;
+   }
+  }
+ }
  let noticeTimer;function notice(text){clearTimeout(noticeTimer);$('queueSaved').textContent=text;$('queueToast').hidden=false;if(!pending.size)noticeTimer=setTimeout(()=>{$('queueToast').hidden=true;},6000);}
  function saving(id){return pending.has(id)&&!pending.get(id).failed;}
  function progress(){
