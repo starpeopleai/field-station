@@ -200,18 +200,40 @@
   persist(item);
   if(previous){forget(prefix+previous.body.request_id);if(previous.legacyKey)forget(previous.legacyKey);}pending.set(row.id,item);dismissed.add(row.id);selected.delete(row.id);rows.delete(row.id);[...$('detectionQueue').children].find(n=>n.dataset.id===row.id)?.remove();$('queueEmpty').hidden=rows.size>0;progress();if(!bulk){selection();drain();}
  }
+ // A batch may still be indexing later labels after earlier receipts are durable.
+ let activeSaveBatch=[],readingActiveReceipts=false;
+ async function confirmActiveReceipts(){
+  if(readingActiveReceipts||!token)return;
+  const items=activeSaveBatch.filter(([id,item])=>pending.get(id)===item);
+  if(!items.length)return;
+  readingActiveReceipts=true;
+  try{
+   const response=await api('/api/objects/label-receipts',{items:items.map(([,item])=>item.body)});
+   let count=0;
+   for(const result of response.results||[]){
+    const item=pending.get(result.id);
+    if(!result.saved||!item||item.body.request_id!==result.request_id)continue;
+    forget(prefix+result.request_id);if(item.legacyKey)forget(item.legacyKey);
+    pending.delete(result.id);dismissed.add(result.id);selected.delete(result.id);count++;
+   }
+   if(count){progress();selection();if(!pending.size)notice(count+' reviewed '+(count===1?'frame confirmed':'frames confirmed'));}
+  }catch{/* Keep the original requests queued until the server confirms them. */}
+  finally{readingActiveReceipts=false;}
+ }
+ setInterval(confirmActiveReceipts,3000);
  async function drain(){if(draining||!token)return;draining=true;let saved=0,discarded=0,failures=0;
   try{const work=[...pending].filter(([,item])=>!item.failed&&(!item.retryAt||item.retryAt<=Date.now()));for(let offset=0;offset<work.length;offset+=50){const batch=work.slice(offset,offset+50);let results;
+   activeSaveBatch=batch;
    try{const response=await api('/api/objects/labels',{items:batch.map(([,item])=>item.body)});results=new Map((response.results||[]).map(r=>[r.request_id,r]));}
-   catch(e){if(databaseBusy(e.message)){for(const [,item] of batch)retrySave(item,e.message,5000);}else if(e.status===403){try{token=(await api('/api/labeled-frames/token')).token;}catch{}}else if(e.status>=400&&e.status<500&&![408,429].includes(e.status)){for(const [,item]of batch)fail(item,e.message);}failures++;break;}
-   for(const [id,item]of batch){const result=results.get(item.body.request_id);
+   catch(e){if(databaseBusy(e.message)){for(const [id,item] of batch)if(pending.get(id)===item)retrySave(item,e.message,5000);}else if(e.status===403){try{token=(await api('/api/labeled-frames/token')).token;}catch{}}else if(e.status>=400&&e.status<500&&![408,429].includes(e.status)){for(const [id,item]of batch)if(pending.get(id)===item)fail(item,e.message);}failures++;break;}
+   for(const [id,item]of batch){if(pending.get(id)!==item)continue;const result=results.get(item.body.request_id);
     if(result?.discarded){forget(prefix+item.body.request_id);if(item.legacyKey)forget(item.legacyKey);pending.delete(id);rows.delete(id);selected.delete(id);deletedIds.add(id);[...$('detectionQueue').children].find(n=>n.dataset.id===id)?.remove();discarded++;continue;}
     if(!result?.saved){failures++;if(missingCropFailure(result?.error)){retrySave(item,result.error,300000);continue;}if(result?.retryable||databaseBusy(result?.error)||storageFailure(result?.error)){retrySave(item,result?.error);continue;}item.attempts=(item.attempts||0)+1;if(item.attempts>=3)fail(item,result?.error||'Save was not confirmed');continue;}
     forget(prefix+item.body.request_id);if(item.legacyKey)forget(item.legacyKey);pending.delete(id);dismissed.add(id);saved++;
     const row=rows.get(id);if(row){row.label=result.label;row.human_reviewed=true;const old=[...$('detectionQueue').children].find(n=>n.dataset.id===id);if(matches(row)){old?.replaceWith(card(row));}else{old?.remove();rows.delete(id);}}selected.delete(id);
    }
    progress();selection();if(rows.size<100&&!selected.size)void refresh();
-  }}finally{draining=false;selection();if(pending.size)progress();else if(saved||discarded)notice([saved?saved+' object'+(saved===1?'':'s')+' reviewed':'',discarded?discarded+' previously cleared detections removed':''].filter(Boolean).join(' · '));if(saved&&!pending.size&&!selected.size)await refresh();else if(!rows.size&&more)await load();}
+  }}finally{activeSaveBatch=[];draining=false;selection();if(pending.size)progress();else if(saved||discarded)notice([saved?saved+' object'+(saved===1?'':'s')+' reviewed':'',discarded?discarded+' previously cleared detections removed':''].filter(Boolean).join(' · '));if(saved&&!pending.size&&!selected.size)await refresh();else if(!rows.size&&more)await load();}
  }
  for(const label of ['anomalous','not_anomalous']){const b=el('button',pretty(label));b.onclick=()=>{for(const id of [...selected])enqueue(rows.get(id),label,true);selection();drain();};$('bulkCategories').append(b);}
  new ResizeObserver(()=>document.documentElement.style.setProperty('--bulk-review-height',$('bulkReview').getBoundingClientRect().height+'px')).observe($('bulkReview'));

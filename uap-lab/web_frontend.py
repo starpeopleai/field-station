@@ -2,6 +2,8 @@
 import argparse,http.client,json,os,socket,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
+from concurrent.futures import Future
+from threading import Lock
 from urllib.parse import urlsplit,parse_qs
 
 HOP={'connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade'}
@@ -49,8 +51,55 @@ class Frontend(BaseHTTPRequestHandler):
    self.send_response(204 if unchanged else 200);self.send_header('Content-Type','image/jpeg');self.send_header('Content-Length',str(len(raw)));self.send_header('X-Frame-Epoch',str(stamp));self.send_header('Cache-Control','no-store');self.end_headers()
    if self.command!='HEAD':self.wfile.write(raw)
   except OSError:self.send(b'{"error":"Camera preview unavailable"}',503)
+ def camera_stream(self):
+  # A single connection keeps dashboard polling from displacing the next frame.
+  self.close_connection=True
+  self.connection.settimeout(3)
+  self.send_response(200)
+  self.send_header('Content-Type','multipart/x-mixed-replace; boundary=frame')
+  self.send_header('Cache-Control','no-store')
+  self.send_header('Connection','close')
+  self.end_headers()
+  previous=None
+  try:
+   while True:
+    stamp=self.server.preview.stat().st_mtime
+    if time.time()-stamp>3:return
+    if stamp!=previous:
+     with self.server.preview.open('rb') as source:
+      stamp=os.fstat(source.fileno()).st_mtime
+      raw=source.read()
+     header=f'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(raw)}\r\nX-Frame-Epoch: {stamp}\r\n\r\n'.encode()
+     self.wfile.write(header+raw+b'\r\n')
+     previous=stamp
+    time.sleep(1/60)
+  except OSError:return
+ def library_state(self):
+  # Share only overlapping identical reads. Mutations start a new generation.
+  key=tuple((key,self.headers.get(key)) for key in ('Host','Authorization','Cookie','Accept-Encoding'))
+  with self.server.library_lock:
+   future=self.server.library_requests.get(key)
+   owner=future is None
+   if owner:
+    future=Future();self.server.library_requests[key]=future
+  if owner:
+   upstream=http.client.HTTPConnection('127.0.0.1',self.server.upstream,timeout=120)
+   try:
+    headers={name:value for name,value in self.headers.items() if name.lower() not in HOP and name.lower()!='accept-encoding'}
+    upstream.request('GET','/api/state',headers=headers)
+    response=upstream.getresponse()
+    future.set_result((response.read(),response.status,response.getheader('Content-Type','application/json')))
+   except (OSError,http.client.HTTPException) as error:future.set_exception(error)
+   finally:
+    upstream.close()
+    with self.server.library_lock:
+     if self.server.library_requests.get(key) is future:del self.server.library_requests[key]
+  try:self.send(*future.result())
+  except (BrokenPipeError,ConnectionResetError):return
+  except (OSError,http.client.HTTPException):self.unavailable(self.state())
  def forward(self):
   path=urlsplit(self.path).path
+  if path=='/api/live/stream' and self.command=='GET' and self.server.preview is not None:self.camera_stream();return
   if path=='/api/live/frame' and self.command in ('GET','HEAD') and self.server.preview is not None:self.camera_frame();return
   if path=='/api/service-status':self.send(json.dumps(self.state()).encode());return
   if path in ('/maintenance.js', '/app-shell.css', '/ufo-engraving.png', '/fonts/IBMPlexMono-Regular.woff2', '/fonts/IBMPlexMono-SemiBold.woff2', '/fonts/IBMPlexMono-Bold.woff2'):
@@ -58,6 +107,10 @@ class Frontend(BaseHTTPRequestHandler):
   if maintenance(self.server.marker):
    # Do not consume or retry a mutation during maintenance.
    self.close_connection=True;self.unavailable(self.state());return
+  if self.command=='GET' and self.path=='/api/state' and not self.headers.get('Range') and not self.headers.get('Authorization') and not self.headers.get('Cookie'):
+   self.library_state();return
+  if self.command=='POST' and path not in ('/api/objects/lease','/api/objects/label-receipts','/api/label-queue/status'):
+   with self.server.library_lock:self.server.library_requests.clear()
   connection=http.client.HTTPConnection('127.0.0.1',self.server.upstream,timeout=120)
   started=False
   try:
@@ -90,7 +143,7 @@ class Frontend(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
 
 def server(port,upstream,marker,static,bind='127.0.0.1'):
- result=StationHTTPServer((bind,port),Frontend);result.daemon_threads=True;result.upstream=upstream;result.marker=Path(marker);result.static=Path(static);runtime=os.environ.get('XDG_RUNTIME_DIR');result.preview=Path(runtime)/'field-station/preview.jpg' if runtime else None;return result
+ result=StationHTTPServer((bind,port),Frontend);result.library_lock=Lock();result.library_requests={};result.daemon_threads=True;result.upstream=upstream;result.marker=Path(marker);result.static=Path(static);runtime=os.environ.get('XDG_RUNTIME_DIR');result.preview=Path(runtime)/'field-station/preview.jpg' if runtime else None;return result
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8091);p.add_argument('--upstream',type=int,default=8092);p.add_argument('--marker',type=Path,default=Path(__file__).resolve().parent.parent/'run/web-maintenance.json');p.add_argument('--bind',default='127.0.0.1');a=p.parse_args()
  server(a.port,a.upstream,a.marker,Path(__file__).parent/'static',a.bind).serve_forever()

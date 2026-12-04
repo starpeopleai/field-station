@@ -30,6 +30,22 @@ class FrontendTests(unittest.TestCase):
   self.assertEqual(self.request('/api/live/frame?after='+str(preview.stat().st_mtime)),(204,b''))
   os.utime(preview,(time.time()-10,time.time()-10))
   self.assertEqual(self.request('/api/live/frame')[0],503)
+ def test_stream_delivers_new_jpegs_on_one_connection(self):
+  preview=Path(self.tmp.name)/'preview.jpg';preview.write_bytes(b'first');self.front.preview=preview
+  c=http.client.HTTPConnection('127.0.0.1',self.front.server_port,timeout=3)
+  try:
+   c.request('GET','/api/live/stream');response=c.getresponse()
+   self.assertEqual(response.status,200)
+   def read_frame():
+    self.assertEqual(response.readline(),b'--frame\r\n')
+    headers=http.client.parse_headers(response)
+    frame=response.read(int(headers['Content-Length']))
+    self.assertEqual(response.read(2),b'\r\n')
+    return frame
+   self.assertEqual(read_frame(),b'first')
+   tmp=preview.with_suffix('.tmp');tmp.write_bytes(b'second');tmp.replace(preview)
+   self.assertEqual(read_frame(),b'second')
+  finally:c.close()
  def test_youtube_off_does_not_replace_local_camera_or_pip_frames(self):
   preview=Path(self.tmp.name)/'preview.jpg';preview.write_bytes(b'local-camera-frame');self.front.preview=preview
   youtube_off=SimpleNamespace(live_streaming=lambda:False,standby_frame=lambda:b'youtube-standby')

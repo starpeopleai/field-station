@@ -160,9 +160,59 @@ async function manualSession(action){if(sessionBusy||window.FIELD_PUBLIC_READ_ON
 $('sessionToggle').onchange=()=>manualSession($('sessionToggle').checked?'start':'stop');
 setInterval(pollLive,window.FIELD_PUBLIC_READ_ONLY===true?250:1000);
 // Preview requests run independently of status, inference and recording I/O.
+// Keep a camera connection open while telemetry uses the other browser sockets.
+let streamController, retryStreamAt=0;
+async function streamCamera(){
+ const controller=new AbortController();
+ streamController=controller;
+ let timer;
+ function deadline(){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),4000)}
+ try{
+  deadline();
+  const response=await fetch('/api/live/stream',{signal:controller.signal,cache:'no-store',priority:'high'});
+  if(!response.ok||!response.headers.get('Content-Type')?.includes('multipart/x-mixed-replace'))return;
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let buffer=new Uint8Array(),length=0,epoch='';
+  while(!document.hidden&&mode==='live'){
+   const {value,done}=await reader.read();
+   if(done)break;
+   if(buffer.length){const both=new Uint8Array(buffer.length+value.length);both.set(buffer);both.set(value,buffer.length);buffer=both}
+   else buffer=value;
+   let latest;
+   while(buffer.length){
+    if(!length){
+     let end=-1;
+     for(let i=0;i+3<buffer.length;i++)if(buffer[i]===13&&buffer[i+1]===10&&buffer[i+2]===13&&buffer[i+3]===10){end=i;break}
+     if(end<0){if(buffer.length>512)throw Error('Invalid frame header');break}
+     const header=decoder.decode(buffer.subarray(0,end));
+     length=Number(/Content-Length: (\d+)/i.exec(header)?.[1]);
+     epoch=/X-Frame-Epoch: ([\d.]+)/i.exec(header)?.[1];
+     if(!length||length>16*1024*1024||!epoch)throw Error('Invalid frame header');
+     buffer=buffer.subarray(end+4);
+    }
+    if(buffer.length<length+2)break;
+    latest={image:new Blob([buffer.subarray(0,length)],{type:'image/jpeg'}),epoch};
+    buffer=buffer.subarray(length+2);length=0;
+   }
+   if(latest){
+    deadline();
+    const old=liveObjectURL;
+    liveObjectURL=URL.createObjectURL(latest.image);
+    $('liveImage').src=liveObjectURL;
+    lastRenderedFrameEpoch=latest.epoch;liveFrameReceivedAt=performance.now();
+    if(old)URL.revokeObjectURL(old);
+    updateLiveHealth();
+   }
+  }
+ }catch{updateLiveHealth()}finally{clearTimeout(timer);controller.abort();streamController=null}
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)streamController?.abort()});
 async function cameraFrames(){
  const started=performance.now();
- if(window.FIELD_PUBLIC_READ_ONLY!==true&&mode==='live'&&!document.hidden)await loadLiveFrame(Date.now());
+ if(window.FIELD_PUBLIC_READ_ONLY!==true&&mode==='live'&&!document.hidden){
+  if(performance.now()>=retryStreamAt){await streamCamera();retryStreamAt=performance.now()+5000;}
+  if(!document.hidden&&mode==='live')await loadLiveFrame(Date.now());
+ }
  setTimeout(cameraFrames,Math.max(0,1000/60-(performance.now()-started)));
 }
 if(window.FIELD_PUBLIC_READ_ONLY!==true)void cameraFrames();
