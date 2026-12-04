@@ -24,9 +24,16 @@ function resetSelection(){stopFrameRequest();releaseFrame();bounds=null;start=nu
 function frameGeometry(){const w=video.videoWidth,h=video.videoHeight;if(!w||!h)return false;canvas.parentElement.style.aspectRatio=w+'/'+h;return true}
 function freezeFrameNow(){if(!current||video.seeking)return false;const time=video.currentTime;if(frozen&&Math.abs(frozen.time-time)<.0001)return true;if(video.readyState<2||!frameGeometry())return false;const image=document.createElement('canvas');image.width=video.videoWidth;image.height=video.videoHeight;image.getContext('2d').drawImage(video,0,0);releaseFrame();frozen={image,time,native:false};canvas.width=image.width;canvas.height=image.height;canvas.hidden=false;video.style.display='block';draw();return true}
 function loadVideo(id){resetSuggestions();resetSelection();current=state.videos.find(v=>v.id===id);if(!current)return;localStorage.setItem('uap-review-current',id);try{drafts=JSON.parse(localStorage.getItem(draftKey())||'[]')}catch{drafts=[]}renderTargets();video.preload='auto';video.src='/api/video?id='+id;video.load();$('frameStatus').hidden=false;$('retryVideo').hidden=true;$('empty').hidden=true;$('scrubber').max=current.duration;$('scrubber').value=0;$('clock').textContent='0:00 / '+clock(current.duration);$('videoTitle').textContent=current.name.replace(/\.mp4$/i,'');notice(current.preview_state==='preparing'?'Preparing this video for your browser…':'Scrub to the object, then draw a box around it.');updateScreens();capture()}
-function updateScreens(){window.dispatchEvent(new CustomEvent('station-view',{detail:mode}));document.body.classList.toggle('live-mode',mode==='live');const q=queue();$('labelLibrary').hidden=mode!=='label';$('labelVideo').replaceChildren(...(q.length?q.map(v=>option(v.id,v.name)):[option('','No unreviewed videos in this queue')]));if(current&&q.some(v=>v.id===current.id))$('labelVideo').value=current.id;$('labelQueueStatus').textContent=q.length?'Choose any clip. Reviewed and omitted videos stay out of this queue.':'New recordings appear here after saving finishes.';$('labelTab').classList.toggle('active',mode==='label');$('testTab').classList.toggle('active',mode==='test');$('liveTab').classList.toggle('active',mode==='live');$('liveScreen').hidden=mode!=='live';$('labelScreen').hidden=mode!=='label'||!q.length||sessionFinished;$('doneScreen').hidden=mode!=='label'||(!!q.length&&!sessionFinished);$('testScreen').hidden=mode!=='test';$('queueProgress').textContent=q.length+' video'+(q.length===1?'':'s')+' to review';$('next').textContent=q.length===1?'Next':'Next';$('test').disabled=!state.model||!state.videos.length;}
+function updateScreens(){window.dispatchEvent(new CustomEvent('station-view',{detail:mode}));document.body.classList.toggle('live-mode',mode==='live');const q=queue();$('labelLibrary').hidden=mode!=='label';$('labelVideo').replaceChildren(...(q.length?q.map(v=>option(v.id,v.name)):[option('','No unreviewed videos in this queue')]));if(current&&q.some(v=>v.id===current.id))$('labelVideo').value=current.id;$('labelQueueStatus').textContent=q.length?'Choose any clip. Reviewed and omitted videos stay out of this queue.':'New recordings appear here after saving finishes.';$('labelTab').classList.toggle('active',mode==='label');$('testTab').classList.toggle('active',mode==='test');$('liveTab').classList.toggle('active',mode==='live');$('liveScreen').hidden=mode!=='live';$('labelScreen').hidden=mode!=='label'||!q.length||sessionFinished;$('doneScreen').hidden=mode!=='label'||(!!q.length&&!sessionFinished);$('testScreen').hidden=mode!=='test';$('queueProgress').textContent=q.length+' video'+(q.length===1?'':'s')+' to review';$('next').textContent=q.length===1?'Next':'Next';$('test').disabled=!state?.model||!state.videos.length;}
 let refreshPending=false;
-async function refresh(initial=false){if(refreshPending)return;refreshPending=true;let incoming;try{const selectedVideo=initial&&mode==='label'&&window.FIELD_PUBLIC_READ_ONLY!==true&&new URLSearchParams(location.search).get('video');incoming=await api(selectedVideo?'/api/state?video='+encodeURIComponent(selectedVideo):'/api/state',undefined,!initial&&mode==='label'?180000:window.FIELD_PUBLIC_READ_ONLY===true?45000:30000)}finally{refreshPending=false;}if(activePointer!==null||corner)return;state=incoming;token=state.token;$('storage').textContent=(state.free_bytes/1024**3).toFixed(0)+' GiB free';const selected=$('videos').value;$('videos').replaceChildren(...state.videos.map(v=>option(v.id,v.name)));if(selected)$('videos').value=selected;if(initial){for(const label of state.labels){$('label').append(option(label,pretty(label)));$('testLabel').append(option(label,pretty(label)))}const requestedLabel=new URLSearchParams(location.search).get('label');if(state.labels.includes(requestedLabel)){$('label').value=requestedLabel;$('labelName').textContent=pretty(requestedLabel)}}
+async function refresh(initial=false){
+ if(mode==='live'){
+  if(!initial && (token || window.FIELD_PUBLIC_READ_ONLY===true))return;
+  if(window.FIELD_PUBLIC_READ_ONLY!==true)token=(await api('/api/labeled-frames/token')).token;
+  updateScreens();fitLiveStage();pollLive();pollRF();
+  return;
+ }
+ if(refreshPending)return;refreshPending=true;let incoming;try{const selectedVideo=initial&&mode==='label'&&window.FIELD_PUBLIC_READ_ONLY!==true&&new URLSearchParams(location.search).get('video');incoming=await api(selectedVideo?'/api/state?video='+encodeURIComponent(selectedVideo):'/api/state',undefined,!initial&&mode==='label'?180000:window.FIELD_PUBLIC_READ_ONLY===true?45000:30000)}finally{refreshPending=false;}if(activePointer!==null||corner)return;state=incoming;token=state.token;$('storage').textContent=(state.free_bytes/1024**3).toFixed(0)+' GiB free';const selected=$('videos').value;$('videos').replaceChildren(...state.videos.map(v=>option(v.id,v.name)));if(selected)$('videos').value=selected;if(initial){for(const label of state.labels){$('label').append(option(label,pretty(label)));$('testLabel').append(option(label,pretty(label)))}const requestedLabel=new URLSearchParams(location.search).get('label');if(state.labels.includes(requestedLabel)){$('label').value=requestedLabel;$('labelName').textContent=pretty(requestedLabel)}}
 if(current){const old=current.preview_state;current=state.videos.find(v=>v.id===current.id);if(old==='preparing'&&current?.preview_state==='ready')video.src='/api/video?id='+current.id;}
 if(mode==='label'&&(!current||current.review?.completed||current.training_excluded)){const q=queue();if(q.length){const remembered=new URLSearchParams(location.search).get('video')||localStorage.getItem('uap-review-current');loadVideo(q.some(v=>v.id===remembered)?remembered:q[0].id)}else{localStorage.removeItem('uap-review-current');resetSelection();current=null;video.pause();}}
 const pub=state.publication||{};$('publishStatus').hidden=!pub.enabled;$('publishStatus').replaceChildren();if(pub.enabled){const text=pub.phase==='failed'?'GitHub upload failed; retry is queued.':pub.phase==='preparing'?'Preparing the model upload…':pub.phase==='uploading'?'Uploading model to GitHub…':pub.pending?'Model upload queued.':pub.phase==='published'?'Model uploaded to GitHub.':'Automatic model uploads enabled.';$('publishStatus').append(document.createTextNode(text));if(pub.url){$('publishStatus').append(document.createTextNode(' '),link('View version',pub.url))}}
@@ -67,7 +74,7 @@ $('test').onclick=async()=>{try{await api('/api/test',{id:$('videos').value,thre
 $('upload').onchange=()=>{const file=$('upload').files[0];if(!file||busy)return;busy=true;const xhr=new XMLHttpRequest();xhr.open('POST','/api/upload?name='+encodeURIComponent(file.name));xhr.setRequestHeader('X-Lab-Token',token);$('uploadProgress').hidden=false;notice('Uploading '+file.name+'…');xhr.upload.onprogress=e=>{if(e.lengthComputable)$('uploadProgress').value=e.loaded/e.total*100};xhr.onload=async()=>{busy=false;$('uploadProgress').hidden=true;try{const result=JSON.parse(xhr.responseText);if(xhr.status!==200)throw Error(result.error);await refresh();notice(result.duplicate?(result.review?.completed?'Already reviewed. This copy will stay out of the queue.':result.training_excluded?'Already omitted. This copy will stay out of the queue.':'This video is already in the queue.'):'Video added to the queue.')}catch(e){notice(e.message,true)}};xhr.onerror=()=>{busy=false;$('uploadProgress').hidden=true;notice('Upload interrupted. Select the file to retry.',true)};xhr.send(file);$('upload').value=''};
 const runNodes=new Map();
 function renderRuns(){if(!state.runs.length)return;for(const run of state.runs){const signature=JSON.stringify(run);let entry=runNodes.get(run.id);if(entry?.signature===signature)continue;const panel=document.createElement('div');panel.className='run';const title=document.createElement('h3');title.textContent=(state.videos.find(v=>v.id===run.video_id)?.name||'Video')+' · '+pretty(run.state);const info=document.createElement('p');info.className='muted';info.textContent=run.error||run.message||'Queued';panel.append(title,info);if(run.frame_count){const p=document.createElement('p');p.textContent=`${run.processed_frames||run.frame_count} / ${run.frame_count} frames · ${run.detected_frames??'…'} matched`;panel.append(p)}const base='/results/'+run.id+'/';const links=document.createElement('div');links.className='links';links.append(link('Run manifest',base+'run.json'));if(run.frame_count)links.append(link('Native frames',base+'frames/'),link('Source timestamps',base+'timestamps.json'),link('Frame detections',base+'detections.jsonl'));panel.append(links);for(const [i,event] of (run.segments||[]).entries()){const d=document.createElement('details');const s=document.createElement('summary');s.textContent=`Sequence ${i+1} · frames ${event.first_saved}–${event.last_saved} · ${event.start_seconds.toFixed(3)} s`;d.append(s);const v=document.createElement('video');v.controls=true;v.playsInline=true;v.preload='none';v.src=base+event.full_size;d.append(v);const row=document.createElement('div');row.className='links';row.append(link('Full-size clip',base+event.full_size),link('Saved event frames',base+event.frames+'/'));d.append(row);for(const c of event.crops){const crop=document.createElement('div');crop.className='clip';const text=document.createElement('p');text.textContent=pretty(c.label)+' · Target '+(c.target_id||Number(c.file.match(/target-(\d+)/)?.[1]||1));const player=document.createElement('video');player.controls=true;player.playsInline=true;player.preload='none';player.src=base+c.file;crop.append(text,player,link('Download cropped clip',base+c.file));d.append(crop)}panel.append(d)}if(entry)entry.node.replaceWith(panel);else if(runNodes.size===0)$('runs').replaceChildren(panel);else {const next=[...$('runs').children].find(n=>Number(n.dataset.created)<run.created);if(next)$('runs').insertBefore(panel,next);else $('runs').append(panel);}panel.dataset.created=run.created;runNodes.set(run.id,{signature,node:panel})}}
-refresh(true).then(()=>{if(mode==='label'&&new URLSearchParams(location.search).has('video')&&window.FIELD_PUBLIC_READ_ONLY!==true)return refresh()}).catch(e=>notice(e.message,true));setInterval(()=>{if(!busy&&activePointer===null&&!corner)refresh().catch(()=>{})},mode==='label'?60000:4000);
+Promise.resolve().then(()=>refresh(true)).then(()=>{if(mode==='label'&&new URLSearchParams(location.search).has('video')&&window.FIELD_PUBLIC_READ_ONLY!==true)return refresh()}).catch(e=>notice(e.message,true));setInterval(()=>{if(!busy&&activePointer===null&&!corner)refresh().catch(()=>{})},mode==='label'?60000:4000);
 
 let liveState,sessionState,livePolling=false,liveImageLoading=false,sessionBusy=false,liveFrameReceivedAt=null,lastRenderedFrameEpoch=null,sessionReceivedAt=null;
 function cameraReadyForRecording(){return !sessionState?.recording_paused&&liveState?.camera_no_signal===false&&!liveState?.preview_error&&liveFrameReceivedAt!==null&&performance.now()-liveFrameReceivedAt<5000}
@@ -153,9 +160,59 @@ async function manualSession(action){if(sessionBusy||window.FIELD_PUBLIC_READ_ON
 $('sessionToggle').onchange=()=>manualSession($('sessionToggle').checked?'start':'stop');
 setInterval(pollLive,window.FIELD_PUBLIC_READ_ONLY===true?250:1000);
 // Preview requests run independently of status, inference and recording I/O.
+// Keep a camera connection open while telemetry uses the other browser sockets.
+let streamController, retryStreamAt=0;
+async function streamCamera(){
+ const controller=new AbortController();
+ streamController=controller;
+ let timer;
+ function deadline(){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),4000)}
+ try{
+  deadline();
+  const response=await fetch('/api/live/stream',{signal:controller.signal,cache:'no-store',priority:'high'});
+  if(!response.ok||!response.headers.get('Content-Type')?.includes('multipart/x-mixed-replace'))return;
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let buffer=new Uint8Array(),length=0,epoch='';
+  while(!document.hidden&&mode==='live'){
+   const {value,done}=await reader.read();
+   if(done)break;
+   if(buffer.length){const both=new Uint8Array(buffer.length+value.length);both.set(buffer);both.set(value,buffer.length);buffer=both}
+   else buffer=value;
+   let latest;
+   while(buffer.length){
+    if(!length){
+     let end=-1;
+     for(let i=0;i+3<buffer.length;i++)if(buffer[i]===13&&buffer[i+1]===10&&buffer[i+2]===13&&buffer[i+3]===10){end=i;break}
+     if(end<0){if(buffer.length>512)throw Error('Invalid frame header');break}
+     const header=decoder.decode(buffer.subarray(0,end));
+     length=Number(/Content-Length: (\d+)/i.exec(header)?.[1]);
+     epoch=/X-Frame-Epoch: ([\d.]+)/i.exec(header)?.[1];
+     if(!length||length>16*1024*1024||!epoch)throw Error('Invalid frame header');
+     buffer=buffer.subarray(end+4);
+    }
+    if(buffer.length<length+2)break;
+    latest={image:new Blob([buffer.subarray(0,length)],{type:'image/jpeg'}),epoch};
+    buffer=buffer.subarray(length+2);length=0;
+   }
+   if(latest){
+    deadline();
+    const old=liveObjectURL;
+    liveObjectURL=URL.createObjectURL(latest.image);
+    $('liveImage').src=liveObjectURL;
+    lastRenderedFrameEpoch=latest.epoch;liveFrameReceivedAt=performance.now();
+    if(old)URL.revokeObjectURL(old);
+    updateLiveHealth();
+   }
+  }
+ }catch{updateLiveHealth()}finally{clearTimeout(timer);controller.abort();streamController=null}
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)streamController?.abort()});
 async function cameraFrames(){
  const started=performance.now();
- if(window.FIELD_PUBLIC_READ_ONLY!==true&&mode==='live'&&!document.hidden)await loadLiveFrame(Date.now());
+ if(window.FIELD_PUBLIC_READ_ONLY!==true&&mode==='live'&&!document.hidden){
+  if(performance.now()>=retryStreamAt){await streamCamera();retryStreamAt=performance.now()+5000;}
+  if(!document.hidden&&mode==='live')await loadLiveFrame(Date.now());
+ }
  setTimeout(cameraFrames,Math.max(0,1000/60-(performance.now()-started)));
 }
 if(window.FIELD_PUBLIC_READ_ONLY!==true)void cameraFrames();

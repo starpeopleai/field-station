@@ -10,14 +10,15 @@ function element(){return {hidden:false,value:'',checked:false,disabled:false,st
  classList:{toggle:noop,add:noop,remove:noop},getContext:()=>({clearRect:noop,drawImage:noop,fillText:noop,fillRect:noop,strokeRect:noop,beginPath:noop,moveTo:noop,lineTo:noop,stroke:noop,setLineDash:noop,measureText:()=>({width:10})}),
  querySelector:()=>({textContent:""}),getBoundingClientRect:()=>({width:1280,height:800}),replaceChildren:noop,append:noop,setAttribute:noop,addEventListener:noop,focus:noop,pause:noop,closest:()=>null};}
 const nodes=Object.fromEntries(ids.map(id=>[id,element()]));nodes.canvas.parentElement=element();nodes.labelSource.value='all';nodes.mainNav.hidden=true;nodes.infoPanel.hidden=true;
-let active=null,failStart=false;const posts=[];
+let active=null,failStart=false;const posts=[],gets=[];
 const fixture={token:'test',free_bytes:100000,labels:['anomalous','bird'],videos:[],runs:[],model:null,publication:{enabled:true,phase:'published',url:'https://github.com/example/model'}};
 const context={performance:{now:()=>1000},URLSearchParams,location:{search:"",href:"http://station/"},CustomEvent:class{},console,AbortController,Date,Math,Number,Map,Set,Uint8Array,Promise,
  document:{querySelector:()=>null,getElementById:id=>{assert(nodes[id],id);return nodes[id]},createElement:element,createTextNode:v=>v,createDocumentFragment:element,addEventListener:noop,body:element(),activeElement:null},
  window:{addEventListener:noop,dispatchEvent:noop},localStorage:{getItem:()=>null,setItem:noop,removeItem:noop},
  requestAnimationFrame:noop,ResizeObserver:class{observe(){}},setTimeout:()=>1,clearTimeout:noop,setInterval:noop,
- fetch:async(path,options={})=>{let data;
+ fetch:async(path,options={})=>{let data;if(!options.method)gets.push(path);
   if(options.method==='POST'){posts.push({path,body:JSON.parse(options.body)});if(path.endsWith('/start')){if(failStart)return {ok:false,json:async()=>({error:'Capture unavailable'})};active={id:'session-1',rf_records:2}}else if(path.endsWith('/stop'))active=null;data={};}
+  else if(path==='/api/labeled-frames/token')data={token:'test'};
   else if(path==='/api/state')data=fixture;
   else if(path==='/api/live/session')data={active,recent_manual:[]};
   else if(path==='/api/live/status')data={objects:[],events:[]};
@@ -26,7 +27,7 @@ const context={performance:{now:()=>1000},URLSearchParams,location:{search:"",hr
   return {ok:true,json:async()=>data};}};
 vm.createContext(context);vm.runInContext(source,context);
 async function settle(){for(let i=0;i<30;i++)await Promise.resolve()}
-(async()=>{await settle();assert.equal(posts.length,0,'Page load must not start a session');assert.equal(nodes.sessionToggle.checked,false);
+(async()=>{await settle();assert(!gets.includes('/api/state'));assert.equal(vm.runInContext('token',context),'test');assert.equal(posts.length,0,'Page load must not start a session');assert.equal(nodes.sessionToggle.checked,false);
  assert.equal(nodes.sessionToggle.disabled,true);nodes.sessionToggle.checked=true;nodes.sessionToggle.onchange();await settle();assert.equal(posts.length,0,'Missing signal must not send a recording start');
  vm.runInContext("liveState={camera_no_signal:false};liveFrameReceivedAt=1000;updateLiveHealth()",context);
  nodes.sessionToggle.checked=true;nodes.sessionToggle.onchange();await settle();assert.equal(posts.at(-1).path,'/api/live/start');assert.equal(nodes.sessionToggle.checked,true);
@@ -73,7 +74,7 @@ async function settle(){for(let i=0;i<30;i++)await Promise.resolve()}
  vm.runInContext('sessionState.recording_paused=null',context);
  assert.equal(vm.runInContext('cameraReadyForRecording()',context),true,'Recording available after recovery');
  const beforeSuggestionPosts=posts.length;
- vm.runInContext("current={id:'fixture',annotations:[]};state.labels=['bird','airplane'];drafts=[];frozen={native:true,time:.1,image:{}};activeSuggestion={id:'one',track_id:'bird-track',time:.1,bounds:{x:.1,y:.1,w:.1,h:.1}}",context);
+ vm.runInContext("current={id:'fixture',annotations:[]};state={labels:['bird','airplane']};drafts=[];frozen={native:true,time:.1,image:{}};activeSuggestion={id:'one',track_id:'bird-track',time:.1,bounds:{x:.1,y:.1,w:.1,h:.1}}",context);
  nodes.suggestionLabel.value='';nodes.useSuggestion.onclick();assert.equal(vm.runInContext('drafts.length',context),0,'Unknown label cannot be accepted');
  nodes.suggestionLabel.value='bird';nodes.useSuggestion.onclick();assert.equal(vm.runInContext('drafts.length',context),1);
  vm.runInContext("activeSuggestion={id:'two',track_id:'plane-track',time:.1,bounds:{x:.5,y:.5,w:.1,h:.1}}",context);nodes.suggestionLabel.value='airplane';nodes.useSuggestion.onclick();

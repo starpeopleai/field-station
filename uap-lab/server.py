@@ -472,6 +472,14 @@ class Handler(BaseHTTPRequestHandler):
             if p.path=='/api/objects/lease':
                 from label_queue import renew_review_leases
                 self.json(renew_review_leases(lab.DATA,value));return
+            if p.path=='/api/objects/label-receipts':
+                from review_receipts import split
+                items=value.get('items')
+                if not isinstance(items,list) or not 1<=len(items)<=100 or any(not isinstance(i,dict) for i in items):
+                    raise ValueError('Choose between 1 and 100 label receipts')
+                cutoff=lab.read(lab.DATA/'review-pending-reset.json',{}).get('epoch',0)
+                confirmed,_=split(lab.DATA,items,cutoff)
+                self.json(dict(results=confirmed));return
             if p.path=='/api/objects/labels':
                 from detection_library import label_batch
                 self.json(label_batch(lab.DATA,value));return
