@@ -2,7 +2,7 @@
 import base64,hashlib,io,json,sqlite3,time
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
-from model_settings import read,state
+from model_settings import LANES,read,record_key
 
 from contextlib import contextmanager
 
@@ -23,8 +23,36 @@ def connect(data,timeout=.25):
 def identity(row,models):
  return hashlib.sha256(json.dumps(['review-box-v1',row['id'],row.get('image_url'),row.get('created'),[(m['lane'],m.get('version'),m.get('settings_revision')) for m in models]],sort_keys=True).encode()).hexdigest()
 
+def score_models(data):
+ """Only lane, version, availability and settings revision affect score identity."""
+ root=Path(data)/'model-inspector'
+ paths=(root/'models.json',root/'settings.json')
+ def fingerprint(path):
+  try:
+   stamp=path.stat()
+   return stamp.st_ino,stamp.st_mtime_ns,stamp.st_size
+  except FileNotFoundError:return None
+ key=tuple(fingerprint(path) for path in paths)
+ cached=_score_models.get(root)
+ if cached and cached[0]==key:return cached[1]
+ catalog=read(paths[0],{'models':[]})
+ settings=read(paths[1],{'models':{}}).get('models',{})
+ lanes={model['lane']:model for model in catalog.get('models',[]) if model.get('lane') in LANES}
+ models=[]
+ for lane in LANES:
+  model=lanes.get(lane,{})
+  available=bool(model.get('available'))
+  revision=model.get('settings_revision',0)
+  if available:
+   revision=record_key(settings.get(lane+':'+model['policy']['version'],{}))
+  models.append(dict(lane=lane,available=available,version=model.get('version'),settings_revision=revision))
+ if tuple(fingerprint(path) for path in paths)==key:_score_models[root]=(key,models)
+ return models
+
+_score_models={}
+
 def attach(data,value):
- models=state(data)['models'];items=value.get('items',[])
+ models=score_models(data);items=value.get('items',[])
  try:
   with connect(data) as db:
    for row in items:
