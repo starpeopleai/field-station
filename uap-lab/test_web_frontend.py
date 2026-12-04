@@ -30,6 +30,16 @@ class FrontendTests(unittest.TestCase):
   self.assertEqual(self.request('/api/live/frame?after='+str(preview.stat().st_mtime)),(204,b''))
   os.utime(preview,(time.time()-10,time.time()-10))
   self.assertEqual(self.request('/api/live/frame')[0],503)
+ def test_thumbnail_uses_existing_event_crop_and_falls_back_safely(self):
+  root=Path(self.tmp.name);key='a'*32;folder=root/'notifications'/'outbox'/key
+  folder.mkdir(parents=True);(folder/'event.json').write_text('{}')
+  crop=folder/'native-object.png';png=b'\x89PNG\r\n\x1a\nexisting';crop.write_bytes(png)
+  path='/api/label-queue/image?id='+key+'&thumb=1'
+  with patch.dict(os.environ,{'UAP_LAB_DATA':str(root/'uap-lab')}):
+   self.assertEqual(self.request(path),(200,png))
+   self.assertEqual(self.request(path+'&full=1'),(200,b'working'))
+   crop.unlink();crop.symlink_to(root/'outside.png');(root/'outside.png').write_bytes(png)
+   self.assertEqual(self.request(path),(200,b'working'))
  def test_stream_delivers_new_jpegs_on_one_connection(self):
   preview=Path(self.tmp.name)/'preview.jpg';preview.write_bytes(b'first');self.front.preview=preview
   c=http.client.HTTPConnection('127.0.0.1',self.front.server_port,timeout=3)

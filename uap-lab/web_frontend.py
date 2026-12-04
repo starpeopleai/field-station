@@ -1,4 +1,5 @@
 """Persistent HTTP entry point while the lab is restarted for maintenance."""
+import re
 import argparse,http.client,json,os,socket,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
@@ -74,6 +75,29 @@ class Frontend(BaseHTTPRequestHandler):
      previous=stamp
     time.sleep(1/60)
   except OSError:return
+ def existing_thumbnail(self,query):
+  data=os.environ.get('UAP_LAB_DATA')
+  key=query.get('id',[''])[0]
+  if not data or query.get('thumb')!=['1'] or query.get('full')==['1'] or not re.fullmatch('[a-f0-9]{32}',key):return False
+  folder=Path(data).parent/'notifications/outbox'/key
+  try:
+   if folder.is_symlink():return False
+   event=json.loads((folder/'event.json').read_bytes())
+   if not isinstance(event,dict):return False
+   names=['color-native-object.png']
+   native=event.get('native_crop') or 'native-object.png'
+   if event.get('source_color_space')=='RGB' or not (folder/'color-detail.jpg').is_file():names.append(native)
+   names.append('color-detail.jpg')
+   for name in names:
+    if not isinstance(name,str) or Path(name).name!=name:continue
+    path=folder/name
+    if path.is_symlink() or not path.is_file():continue
+    data=path.read_bytes()
+    mime='image/png' if data.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if data.startswith(b'\xff\xd8') else None
+    if mime:
+     self.send(data,200,mime);return True
+  except (OSError,ValueError,TypeError):pass
+  return False
  def library_state(self):
   # Share only overlapping identical reads. Mutations start a new generation.
   key=tuple((key,self.headers.get(key)) for key in ('Host','Authorization','Cookie','Accept-Encoding'))
@@ -107,6 +131,7 @@ class Frontend(BaseHTTPRequestHandler):
   if maintenance(self.server.marker):
    # Do not consume or retry a mutation during maintenance.
    self.close_connection=True;self.unavailable(self.state());return
+  if path=='/api/label-queue/image' and self.command in ('GET','HEAD') and not self.headers.get('Range') and self.existing_thumbnail(parse_qs(urlsplit(self.path).query)):return
   if self.command=='GET' and self.path=='/api/state' and not self.headers.get('Range') and not self.headers.get('Authorization') and not self.headers.get('Cookie'):
    self.library_state();return
   if self.command=='POST' and path not in ('/api/objects/lease','/api/objects/label-receipts','/api/label-queue/status'):
