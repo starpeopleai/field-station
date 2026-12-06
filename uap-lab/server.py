@@ -3,6 +3,7 @@ import html, json, mimetypes, os, re, secrets, shutil, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs,unquote
 import lab
+import dashboard_reports
 
 TOKEN=secrets.token_urlsafe(32)
 INSTANCE=uuid.uuid4().hex
@@ -14,7 +15,9 @@ class StationHTTPServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def json(self,value,status=200):
-        data=json.dumps(value).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data)
+        self.json_bytes(json.dumps(value).encode(),status)
+    def json_bytes(self,data,status=200):
+        self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data)
     def file(self,path,mime=None,download_name=None):
         if not path.is_file():self.send_error(404);return
         size=path.stat().st_size;start,end=0,size-1;partial=False
@@ -57,16 +60,8 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/settings':
                 from station_settings import settings
                 self.json(settings(lab.DATA.parent));return
-            if p=='/api/observation-metrics':
-                from observation_metrics import response
-                self.json(response(lab.DATA));return
-            if p=='/api/model-metrics':
-                history=lab.read(lab.ROOT.parent/'auto-training/metrics.json',dict(points=[],updated_epoch=None))
-                releases={}
-                for path in (lab.DATA.parent/'notifications/model-releases').glob('*/release.json'):
-                    r=lab.read(path,{})
-                    if r.get('state')=='deployed' and r.get('health_verified'):releases[r['version']]=r.get('deployed_epoch')
-                self.json(dict(history,releases=releases));return
+            if p in dashboard_reports.ROUTES:
+                self.json_bytes(dashboard_reports.render(p));return
             if p in ('/api/email-review/formation','/api/email-review/formation/tracks','/api/email-review/formation/video'):
                 import formation_overlay as overlay
                 key=q['id'][0]
@@ -267,9 +262,6 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/recognition/proposals':
                 from recognition_review import proposals
                 self.json(proposals(q['id'][0],int(q.get('after',['-1'])[0])));return
-            if p=='/api/provisional':
-                from provisional_queue import listing
-                self.json(dict(jobs=listing()));return
             if p=='/api/live/rf':
                 from rf_overlay import snapshot
                 self.json(snapshot());return
