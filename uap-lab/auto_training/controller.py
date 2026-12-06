@@ -45,7 +45,23 @@ class Controller:
    fp=previous.get('fingerprint','')
    if re.fullmatch('[a-f0-9]{64}',fp) and (folder/'candidate-policy.json').is_file() and (folder/'dataset.json').is_file() and (self.root/'reviews'/fp/'reviews.json').is_file():
     return dict(fingerprint=fp,examples=previous['examples'])
-  return self.rpc('snapshot.py','--lab',self.c['remote_lab'],'--out',self.app+'/auto-training/exports',timeout=self.c.get('snapshot_timeout_seconds',1800))
+  args=('--lab',self.c['remote_lab'],'--out',self.app+'/auto-training/exports')
+  if not getattr(self,'manual_request_id',None):
+   return self.rpc('snapshot.py',*args,timeout=self.c.get('snapshot_timeout_seconds',1800))
+  last_contact=time.monotonic()
+  while True:
+   try:
+    state=self.rpc('snapshot_job.py',*args,'--request',self.manual_request_id,timeout=30)
+   except (subprocess.TimeoutExpired,subprocess.CalledProcessError) as exc:
+    if isinstance(exc,subprocess.CalledProcessError) and exc.returncode!=255:raise
+    if time.monotonic()-last_contact>=300:raise
+   else:
+    last_contact=time.monotonic()
+    if state['phase']=='complete':
+     return dict(fingerprint=state['fingerprint'],examples=state['examples'])
+    if state['phase']!='preparing':
+     raise RuntimeError(state.get('error') or 'Unexpected review snapshot status')
+   time.sleep(15)
  def reviews_still_valid(self,fp,reviews):
   current=self.snapshot()
   if current['fingerprint']==fp:return True
@@ -57,7 +73,9 @@ class Controller:
   return compatible_reviews(read(reviews/'reviews.json')['samples'],newest['samples'])
  def download(self,remote,paths,target):
   target.mkdir(parents=True,exist_ok=True);archive=self.root/'download.tar.gz'
-  with archive.open('wb') as f:self.remote(['tar','-czf','-','-C',remote,*paths],stdout=f,timeout=300)
+  reviews_transfer=paths==['reviews.json','images']
+  timeout=self.c.get('review_transfer_timeout_seconds',7200) if reviews_transfer else 300
+  with archive.open('wb') as f:self.remote(['tar','-czf','-','-C',remote,*paths],stdout=f,timeout=timeout)
   with tarfile.open(archive) as tar:tar.extractall(target,filter='data')
   archive.unlink()
   if (target/'images').is_dir():
@@ -159,7 +177,15 @@ class Controller:
   if not hasattr(self,'provisional_slot') and not hasattr(self,'manual_request_id') and fp==self.state.get('completed_fingerprint') and self.recipe==self.state.get('completed_recipe'):return
   self.mark('snapshot',fingerprint=fp,examples=snapshot['examples'],reason=None,training_recipe=self.recipe,candidate_version=None,run_directory=None)
   reviews=self.root/'reviews'/fp
-  if not (reviews/'reviews.json').exists():self.download(self.app+'/auto-training/exports/'+fp,['reviews.json','images'],reviews)
+  if not (reviews/'reviews.json').exists():
+   from tempfile import TemporaryDirectory
+   reviews.parent.mkdir(parents=True,exist_ok=True)
+   with TemporaryDirectory(dir=reviews.parent) as temporary:
+    staged=Path(temporary)/'reviews'
+    self.download(self.app+'/auto-training/exports/'+fp,['reviews.json','images'],staged)
+    if read(staged/'reviews.json')['fingerprint']!=fp:raise ValueError('Downloaded review snapshot identity changed')
+    if reviews.exists():reviews.rename(reviews.with_name(fp+'.incomplete.'+str(time.time_ns())))
+    staged.rename(reviews)
   from collections import Counter
   self.mark('building',labels=dict(Counter(r['label'] for r in read(reviews/'reviews.json')['samples'])))
   run_key=fp+self.recipe+(str(self.c['provisional']['start_epoch'])+':'+str(self.provisional_slot) if hasattr(self,'provisional_slot') else '')+(':manual:'+self.manual_request_id if hasattr(self,'manual_request_id') else '')

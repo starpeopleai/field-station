@@ -53,7 +53,9 @@ def run_manual(controller,request):
   except (subprocess.TimeoutExpired,subprocess.CalledProcessError) as exc:
    if isinstance(exc,subprocess.TimeoutExpired) or exc.returncode==255:
     state['steps']['human']=dict(state='pending',error=str(exc))
-    state.update(phase='training_retry_pending',reason='Field connection interrupted; resuming saved training on the next check.')
+    reason=('HQ timed out waiting for the field station.' if isinstance(exc,subprocess.TimeoutExpired)
+            else 'The field connection was interrupted.')
+    state.update(phase='training_retry_pending',reason=reason+' The current request is saved for retry.')
     persist();progress('training',state['reason']);return state
    state['steps']['human']=dict(state='failed',error=str(exc));controller.mark('error',reason=str(exc))
   except Exception as exc:
