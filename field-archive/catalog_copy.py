@@ -1,6 +1,7 @@
 """Maintain a writable field catalog on an independently mounted APFS standby."""
 
 import contextlib
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -256,7 +257,12 @@ class Copy:
         if dst.is_symlink() and os.readlink(dst) == target:
             return
         if dst.exists() and not dst.is_symlink():
-            raise OSError("Catalog link conflicts with existing data")
+            # A partial session may have had only excluded video segments before
+            # the exporter registered its verified buffer location.
+            if dst.is_dir() and not any(dst.iterdir()):
+                dst.rmdir()
+            else:
+                raise OSError("Catalog link conflicts with existing data")
         tmp = dst.with_name(".link-" + dst.name)
         tmp.unlink(missing_ok=True)
         tmp.symlink_to(target)
@@ -273,8 +279,8 @@ class Copy:
             if found.st_mtime_ns == st.st_mtime_ns and (transform or found.st_size == st.st_size):
                 return
 
-        def copy(pending):
-            with src.open("rb") as inp, pending.open("wb") as out:
+        def copy(pending, source=src):
+            with source.open("rb") as inp, pending.open("wb") as out:
                 before = os.fstat(inp.fileno())
                 if not stat.S_ISREG(before.st_mode) or before.st_dev != self.srcdev:
                     raise OSError("Source changed device")
@@ -294,12 +300,30 @@ class Copy:
                     after.st_size,
                     after.st_mtime_ns,
                 ):
-                    raise BlockingIOError("Catalog source changed during copy")
+                    raise BlockingIOError(f"Catalog source changed during copy: {rel}")
             if rel.as_posix() == "station-runtime/local-https/caddy":
                 pending.chmod(0o700)
             os.utime(pending, ns=(before.st_mtime_ns, before.st_mtime_ns))
 
-        atomic_file(dst, copy, sync=not self.seeding)
+        try:
+            atomic_file(dst, copy, sync=not self.seeding)
+        except BlockingIOError:
+            # An append can race a large receipt journal. Clone its current bytes on
+            # the verified source APFS volume, then publish that immutable revision.
+            self.check()
+            with tempfile.TemporaryDirectory(prefix=".catalog-clone-", dir=self.source) as temporary:
+                clone = Path(temporary) / "revision"
+                with src.open("rb") as live:
+                    if os.fstat(live.fileno()).st_dev != self.srcdev:
+                        raise OSError("Catalog source moved during clone")
+                    directory = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        libc = ctypes.CDLL(None, use_errno=True)
+                        if libc.fclonefileat(live.fileno(), directory, b"revision", 0) != 0:
+                            raise OSError(ctypes.get_errno(), f"Could not snapshot changing file {rel}")
+                    finally:
+                        os.close(directory)
+                atomic_file(dst, lambda pending: copy(pending, clone), sync=not self.seeding)
         self.copied += 1
 
     def database(self, rel):

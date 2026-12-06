@@ -17,7 +17,7 @@ import uuid
 
 from capacity_retention import save
 from catalog_copy import disk, mounted
-from catalog_failover import installed_fence, jobs, latest, launch, quiesce
+from catalog_failover import bootstrap, installed_fence, jobs, latest, launch, quiesce
 from catalog_mount_guard import BINDING, PHYSICAL_NAME, SYSTEM
 
 
@@ -26,9 +26,8 @@ def restore_jobs(plan):
     for name, item in plan.items():
         if launch("enable", domain + "/" + name).returncode:
             raise OSError("Could not restore " + name)
-        if item["loaded"] and launch("print", domain + "/" + name).returncode:
-            if launch("bootstrap", domain, item["path"]).returncode:
-                raise OSError("Could not reload " + name)
+        if item["loaded"]:
+            bootstrap(domain, name, item["path"])
 
 
 def original(cfg):

@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import sqlite3
@@ -17,6 +18,8 @@ from capacity_retention import save
 from catalog_copy import disk, mounted
 from catalog_failover import Controller
 from catalog_replica import run
+from catalog_failover import jobs, launch, quiesce
+from rehome_partial_session import rehome
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PROJECT / "shared"), str(PROJECT / "capture-station")]
@@ -98,7 +101,11 @@ def drill(production):
             (root / folder).mkdir(parents=True)
         save(
             root / "capture-storage-pool.json",
-            dict(volumes=[dict(volume=str(buffer), identity=tag)], minimum_free_bytes=1),
+            dict(
+                volumes=[dict(volume=str(buffer), identity=tag)],
+                preferred_volume=str(buffer),
+                minimum_free_bytes=1,
+            ),
         )
         save(
             root / "retention-policy.json",
@@ -117,7 +124,30 @@ def drill(production):
             db.execute("CREATE TABLE arrivals(id INTEGER PRIMARY KEY)")
             db.execute("INSERT INTO arrivals VALUES(1)")
         (work / "catalog-events").symlink_to(state / "catalog-events")
+        export_id = "20261206T040506Z-dadada"
+        raw = storage_pool.allocate(root / "capture-spool", "run-f00")
+        assert raw.resolve().is_relative_to(buffer)
+        save(raw / "closed.json", {})
+        save(
+            raw / "events" / (export_id + ".json"),
+            dict(session_id=export_id, generation=raw.name, kind="sustained_motion"),
+        )
+        segment = "segment-000000001.mkv"
+        (raw / segment).write_bytes(b"original camera segment")
+        old = root / "sessions" / export_id / "buffer-segments" / segment
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"unexpected")
         run(cfg, once=True)
+        try:
+            rehome(cfg, export_id, raw.name)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Mismatched partial export was accepted")
+        assert old.read_bytes() == b"unexpected"
+        old.write_bytes(b"original camera")
+        assert rehome(cfg, export_id, raw.name)["verified_files"] == 1
+        assert old.samefile(raw / segment)
         db.execute("INSERT INTO arrivals VALUES(2)")
         db.commit()
         save(root / "uap-lab/live/manual-sessions.json", [dict(session_id=sid)])
@@ -135,6 +165,33 @@ def drill(production):
                 raise OSError("Rename rollback failed")
             return loc
 
+        job_label = "app.starpeople.catalog-drill-" + tag
+        job_path = work / (job_label + ".plist")
+        child_file = work / "child-pid"
+        child_code = (
+            "import subprocess,time;from pathlib import Path;"
+            "child=subprocess.Popen(['/bin/sleep','300'],start_new_session=True);"
+            f"Path({str(child_file)!r}).write_text(str(child.pid));child.wait()"
+        )
+        job_path.write_bytes(
+            plistlib.dumps(
+                dict(Label=job_label, RunAtLoad=True, ProgramArguments=[sys.executable, "-c", child_code])
+            )
+        )
+        domain = "gui/" + str(os.getuid())
+        command("launchctl", "bootstrap", domain, str(job_path))
+        cfg.update(jobs={job_label: str(job_path)}, resume_jobs=[job_label])
+
+        def retire_fixture():
+            quiesce(jobs(cfg))
+            launch("enable", domain + "/" + job_label)
+
+        cleanup.callback(retire_fixture)
+        for _ in range(50):
+            if child_file.is_file():
+                break
+            time.sleep(0.1)
+        old_child = int(child_file.read_text())
         rename(other)
         rename(label)
         loc = rename(other)
@@ -152,6 +209,8 @@ def drill(production):
         start = time.monotonic()
         assert controller.tick() == "standby_active"
         elapsed = round(time.monotonic() - start, 2)
+        assert subprocess.run(["ps", "-p", str(old_child)], capture_output=True).returncode != 0
+        assert old.resolve().is_relative_to(buffer)
         assert mounted(root, standby_uuid)
         radio = root / "signal-spool/narrow/data/drill.jsonl"
         radio.write_text('{"sample":1}\n')
@@ -196,6 +255,9 @@ def drill(production):
                 "session lookup",
                 "new catalog writes",
                 "capture allocated on buffer",
+                "detached service child drained",
+                "verified partial export recovered",
+                "conflicting partial export held",
                 "stale primary reconnected",
                 "sticky restart",
             ],
