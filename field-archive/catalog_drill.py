@@ -18,6 +18,7 @@ from capacity_retention import save
 from catalog_copy import disk, mounted
 from catalog_failover import Controller
 from catalog_replica import run
+from catalog_mount_guard import move_mount
 from catalog_failover import jobs, launch, quiesce
 from rehome_partial_session import rehome
 
@@ -76,6 +77,26 @@ def drill(production):
             cleanup.callback(release)
             return str(image), identity
 
+        encrypted = work / "encrypted"
+        encrypted.mkdir()
+        _, encrypted_uuid = create("disk-key", label + "-encrypted", encrypted)
+        subprocess.run(
+            ["diskutil", "apfs", "encryptVolume", encrypted_uuid, "-user", "disk", "-stdinpassphrase"],
+            input=os.urandom(24).hex().encode(), capture_output=True, check=True, timeout=60,
+        )
+        if not disk(encrypted_uuid).get("Encryption"):
+            raise OSError("Disposable volume encryption was not enabled")
+        alias = work / "encrypted-service-path"
+        with (encrypted / "canary").open("w+") as live:
+            live.write(tag)
+            live.flush()
+            os.fsync(live.fileno())
+            move_mount(encrypted, alias, encrypted_uuid)
+            live.seek(0)
+            assert live.read() == tag and (alias / "canary").read_text() == tag
+            info = disk(encrypted_uuid)
+            assert info["MountPoint"] == str(alias) and info.get("Locked") is False
+            move_mount(alias, encrypted, encrypted_uuid)
         primary_image, primary_uuid = create("primary", label, root)
         image, standby_uuid = create("replica", label, stage)
         _, buffer_uuid = create("buffer", label + "-buffer", buffer)
@@ -248,6 +269,7 @@ def drill(production):
             promotion_seconds=elapsed,
             checks=[
                 "rename rollback",
+                "encrypted mounted file survives rebind",
                 "journal catch-up",
                 "missing buffer held",
                 "stale checkpoint held",
