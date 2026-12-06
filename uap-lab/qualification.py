@@ -62,6 +62,7 @@ def watch(data,rf_path,stop):
         digest.update(os.environ.get('CAPTURE_FFMPEG','').encode());return digest.hexdigest()
     configuration_id=fingerprint();changed=status.get('configuration_id')!=configuration_id
     if changed:status.update(configuration_id=configuration_id,clean_since_epoch=None,clean_seconds=0,configuration_started_epoch=time.time())
+    status_write_failed=False
     while not stop.wait(10):
         now=time.time()
         try:
@@ -83,6 +84,15 @@ def watch(data,rf_path,stop):
             status['scientific_ready']=False
             day=time.strftime('%Y%m%d',time.gmtime(now))
             with (folder/(day+'.jsonl')).open('a') as log:log.write(json.dumps(dict(epoch=now,configuration_id=configuration_id,journal_queue=native.get('journal_queue_frames',0),journal_lag=native.get('journal_lag_seconds',0),generation=native.get('generation'),analyzed=native.get('analyzed_frames'),generation_analyzed=native.get('generation_analyzed_frames'),captured=(native.get('capture') or {}).get('captured_frames'),missing=native.get('generation_missing_frames'),latency=native.get('latency_seconds'),backlog=native.get('backlog_frames'),faults=faults))+'\n')
-            atomic(status_path,status)
+            status.pop('error',None)
         except Exception as exc:
-            status.update(state='measurement_error',error=str(exc),updated_epoch=now,clean_since_epoch=None,clean_seconds=0);atomic(status_path,status)
+            status.update(state='measurement_error',error=str(exc),updated_epoch=now,clean_since_epoch=None,clean_seconds=0)
+        try:
+            atomic(status_path,status)
+        except OSError as exc:
+            if not status_write_failed:
+                print(f'Cannot save qualification status: {exc}',flush=True)
+            status_write_failed=True
+            status.update(state='measurement_error',error=str(exc),clean_since_epoch=None,clean_seconds=0)
+        else:
+            status_write_failed=False

@@ -1,7 +1,26 @@
 import json,tempfile,unittest
 from pathlib import Path
-from qualification import measurement_sample,issues,interval_sample
+from unittest.mock import Mock,patch
+from qualification import measurement_sample,issues,interval_sample,watch
 class CurrentQualificationTests(unittest.TestCase):
+ def test_watch_recovers_when_status_volume_fills(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   stop=Mock()
+   stop.wait.side_effect=[False,False,False,True]
+   writes=[]
+   def save(path,status):
+    writes.append(dict(status))
+    if len(writes)<3:raise OSError(28,'No space left on device')
+   def measure(data,rf,spool,now,required):
+    return {'native':{'generation':'a','capture_generation':'a','generation_missing_frames':0,'analyzed_epoch':now,'capture':{'last_frame_epoch':now}},
+            'rf':{'receivers':{band:{'timestamp':now} for band in ('narrow','wide')}}}
+   with patch.dict('os.environ',{'CAPTURE_BUFFER_ROOT':tmp}),patch('qualification.atomic',side_effect=save),patch('qualification.measurement_sample',side_effect=measure):
+    watch(Path(tmp),'rf',stop)
+   self.assertEqual(len(writes),3)
+   self.assertEqual(writes[-1]['samples'],3)
+   self.assertEqual(writes[-1]['state'],'qualifying')
+   self.assertEqual(writes[-1]['clean_seconds'],0)
+   self.assertNotIn('error',writes[-1])
  def test_current_capture_is_independent_of_delayed_journal(self):
   with tempfile.TemporaryDirectory() as tmp:
    root=Path(tmp);(root/'live').mkdir();(root/'capture').mkdir();(root/'capture/run-a').mkdir()
