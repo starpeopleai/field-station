@@ -14,6 +14,7 @@ from catalog_copy import Copy, allowed
 from catalog_cutover import pause_allowed, restore
 from catalog_failover import Controller, attach, latest, route_radio_storage
 from capacity_retention import save
+from catalog_replica import schedule_root_reconciliation
 
 
 class RecoveryTests(unittest.TestCase):
@@ -46,6 +47,16 @@ class RecoveryTests(unittest.TestCase):
             self.primary / "capture-storage-pool.json",
             dict(volumes=[dict(volume=str(self.buffer), identity="spool")]),
         )
+
+    def test_volume_root_event_triggers_one_full_scan_and_keeps_child_events(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("CREATE TABLE changes(path TEXT PRIMARY KEY,seq INTEGER);"
+                             "CREATE TABLE meta(key TEXT PRIMARY KEY,value INTEGER);"
+                             "INSERT INTO changes VALUES ('',10),('sessions/a',11);")
+            self.assertTrue(schedule_root_reconciliation(db))
+            self.assertFalse(schedule_root_reconciliation(db))
+            self.assertIsNotNone(db.execute("SELECT value FROM meta WHERE key='rescan'").fetchone())
+            self.assertEqual(db.execute("SELECT path,seq FROM changes").fetchall(), [("sessions/a",11)])
 
     @unittest.skipUnless(sys.platform == "darwin", "APFS snapshot")
     @patch("catalog_copy.mounted", return_value=True)

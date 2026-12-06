@@ -112,6 +112,17 @@ def seed_tree(copy, rel, workers, report):
                     copy_one(child)
 
 
+def schedule_root_reconciliation(db):
+    # A mount rename can arrive as the watched root with a trailing slash.
+    # It describes the tree, not a child file. Consume it only together with a
+    # durable full reconciliation request so a crash cannot lose the change.
+    with db:
+        if db.execute("DELETE FROM changes WHERE path=''", ()).rowcount:
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('rescan',?)", (time.time_ns(),))
+            return True
+    return False
+
+
 def validate_catalog(root):
     checks = {
         "station-runtime/session-catalog.sqlite": "sessions",
@@ -218,6 +229,7 @@ def run(cfg, once=False):
             signatures = {}
             while not suspended():
                 ensure()
+                schedule_root_reconciliation(db)
                 if meta("rescan") or not meta("baseline"):
                     rescan = meta("rescan")
                     start = time.time()
@@ -294,6 +306,9 @@ def run(cfg, once=False):
                         "SELECT path,seq FROM changes WHERE seq<=? ORDER BY seq LIMIT 512", (high,)
                     ).fetchall()
                     if not rows:
+                        break
+                    if any(name == "" for name, _ in rows):
+                        schedule_root_reconciliation(db)
                         break
                     for name, seq in rows:
                         rel = Path(name)
