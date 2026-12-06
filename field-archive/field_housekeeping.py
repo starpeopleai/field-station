@@ -122,12 +122,20 @@ def run(cfg):
             return
         status = state/'cleanup.json'
         old = json.loads(status.read_text()) if status.exists() else {}
+        backup=old.get('snapshot',{})
+        backup_error=None
+        if cfg.get('snapshot_volume'):
+            from recovery_snapshot import snapshot
+            try:
+                backup=snapshot(cfg,backup)
+            except Exception as exc:
+                backup_error=str(exc)
         try:
             rows = clean(cfg,old.get('volumes',{}))
         except Exception as exc:
-            save(status,dict(old,phase='retry_pending',epoch=time.time(),error=str(exc)))
+            save(status,dict(old,phase='retry_pending',epoch=time.time(),error=str(exc),snapshot=backup,snapshot_error=backup_error))
             raise
-        save(status,dict(phase='complete',epoch=time.time(),volumes=rows,
+        save(status,dict(phase='retry_pending' if backup_error else 'complete',epoch=time.time(),volumes=rows,snapshot=backup,snapshot_error=backup_error,
                          total_removed_bytes=old.get('total_removed_bytes',0)+sum(r['removed_bytes'] for r in rows.values())))
 
 

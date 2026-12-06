@@ -46,6 +46,14 @@ for sid in ids:
 for p in sorted((r/'auto-training/candidates').glob('*')):
  if re.fullmatch('[a-f0-9]{64}',p.name) and p.name in PUBLISHED:units.append(('models/'+p.name,p))
 result=[]
+if SNAPSHOT:
+ volume=Path(SNAPSHOT['volume']);folder=volume/'field-station-recovery'
+ if volume.is_mount() and (volume/'.field-spool-volume').read_text().strip()==SNAPSHOT['identity'] and not folder.is_symlink():
+  files={}
+  for p in sorted(folder.glob('day-[0-6].tar.gz')):
+   if p.is_symlink() or not p.is_file():continue
+   st=p.stat();files[p.name]=[st.st_size,st.st_mtime_ns]
+  if files:result.append(dict(name='recovery/configuration',source=str(folder),files=files))
 for name,folder in units:
  files={}
  for p in sorted(folder.rglob('*')):
@@ -84,7 +92,7 @@ def run(cfg):
   for p in Path(cfg['publication_receipts']).glob('*.json'):
    j=json.loads(p.read_text())
    if j.get('state')=='published' and j.get('assets',{}).get('model.tar.gz'):published.append(p.stem)
-  try:units=json.loads(remote('PUBLISHED='+repr(published)+'\nFIELD_ROOT='+repr(cfg.get('field_root','/Volumes/UFO-Field'))+'\nFIELD_ID='+repr(cfg.get('field_identity'))+'\nOVERFLOW='+repr(cfg.get('include_overflow',True))+'\n'+INVENTORY))
+  try:units=json.loads(remote('PUBLISHED='+repr(published)+'\nFIELD_ROOT='+repr(cfg.get('field_root','/Volumes/UFO-Field'))+'\nFIELD_ID='+repr(cfg.get('field_identity'))+'\nSNAPSHOT='+repr(cfg.get('snapshot_store'))+'\nOVERFLOW='+repr(cfg.get('include_overflow',True))+'\n'+INVENTORY))
   except Exception as exc:
    state.update(phase='offline_retry_pending',error=error_summary(exc));save(root/'status.json',state);return
   creds={}

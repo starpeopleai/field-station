@@ -42,3 +42,5 @@ To recover an archived recognition database or another indexed member, run the f
 ```sh
 python field-archive/restore_member.py PACKAGE_FINGERPRINT MEMBER_NAME OUTPUT_PATH
 ```
+
+The field cleanup agent also snapshots the capture pool, retention rules, manual-session index, station settings and archive receipts to the other field SSD when configured with `snapshot_volume` and `snapshot_identity`. It refreshes the current UTC weekday slot every six hours and keeps seven daily slots. Each gzip TAR contains a SHA-256 inventory and is read back before atomic replacement. The private HQ replica can copy these slots with `snapshot_store` set to the same volume and marker identity. To recover settings, inspect a slot in an empty directory and verify its `checksums.json` before restoring selected files. A replacement SSD needs its own verified identity.

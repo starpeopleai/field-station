@@ -121,3 +121,29 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()),[])
             self.assertEqual(attempt(body)['bytes'],len(body));self.assertEqual(target.read_bytes(),body)
             with self.assertRaises(FileExistsError):attempt(body)
+
+
+class CatalogSnapshotTests(unittest.TestCase):
+    def test_verified_daily_slot_survives_invalid_source_and_wrong_mount(self):
+        import recovery_snapshot
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'field';volume=Path(tmp)/'buffer';root.mkdir();volume.mkdir()
+            (root/'.field-station-volume').write_text('field')
+            (volume/'.field-spool-volume').write_text('buffer')
+            for n in recovery_snapshot.REQUIRED:(root/n).write_text('{}')
+            p=root/'retention/receipts/one.json';p.parent.mkdir(parents=True);p.write_text('{"ok":true}')
+            cfg=dict(root=str(root),identity='field',snapshot_volume=str(volume),snapshot_identity='buffer')
+            with patch.object(Path,'is_mount',return_value=True),patch.object(recovery_snapshot,'separate_devices',return_value=True):
+                first=recovery_snapshot.snapshot(cfg,{})
+                output=volume/'field-station-recovery'/first['slot'];content=output.read_bytes()
+                self.assertEqual(first['entries'],3)
+                self.assertEqual(recovery_snapshot.snapshot(cfg,first),first)
+                with tarfile.open(output) as t:
+                    checks=json.load(t.extractfile('checksums.json'))
+                    self.assertEqual(checks['retention/receipts/one.json'],hashlib.sha256(p.read_bytes()).hexdigest())
+                p.write_text('{')
+                with self.assertRaises(ValueError):recovery_snapshot.snapshot(cfg,{})
+                (volume/'.field-spool-volume').write_text('wrong')
+                with self.assertRaises(OSError):recovery_snapshot.snapshot(cfg,{})
+                self.assertEqual(output.read_bytes(),content)
+                self.assertEqual(list(output.parent.iterdir()),[output])
