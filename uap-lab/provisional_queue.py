@@ -1,14 +1,19 @@
 """Durable provisional review queue. No negative-result deletion is authorized by confidence alone."""
 import threading,time,fcntl,subprocess,sys
+from concurrent.futures import ThreadPoolExecutor
 import lab
 
+_readers=ThreadPoolExecutor(max_workers=8,thread_name_prefix='provisional-read')
+
+def _read_job(path):
+    job=lab.read(path,{})
+    job.update(lab.read(lab.DATA/'provisional-queue'/(path.parent.name+'.json'),{}))
+    manifest=lab.read(path.parent/'manifest.json',{})
+    return dict(job,recording_state=manifest.get('state'),started_epoch=manifest.get('started_epoch'),pre_roll_actual_seconds=manifest.get('pre_roll_actual_seconds'))
+
 def listing():
-    jobs=[]
-    for path in (lab.STATION/'sessions').glob('*/provisional.json'):
-        job=lab.read(path,{})
-        job.update(lab.read(lab.DATA/'provisional-queue'/(path.parent.name+'.json'),{}))
-        manifest=lab.read(path.parent/'manifest.json',{})
-        jobs.append(dict(job,recording_state=manifest.get('state'),started_epoch=manifest.get('started_epoch'),pre_roll_actual_seconds=manifest.get('pre_roll_actual_seconds')))
+    paths=(lab.STATION/'sessions').resolve().glob('*/provisional.json')
+    jobs=_readers.map(_read_job,paths)
     return sorted(jobs,key=lambda j:j.get('created',0),reverse=True)
 
 def recover_dispatcher(rid):

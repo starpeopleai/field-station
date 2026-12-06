@@ -13,6 +13,7 @@ def initialize(db):
  db.execute('CREATE TABLE IF NOT EXISTS reviewed_predictions (id TEXT, lane TEXT, version TEXT, revision INTEGER, captured REAL, day TEXT, light TEXT, reviewed REAL, prediction TEXT, label TEXT, deleted INTEGER, PRIMARY KEY(id,lane))')
  db.execute('CREATE TABLE IF NOT EXISTS reviewed_prediction_records (id TEXT PRIMARY KEY, reviewed REAL, payload TEXT)')
  db.execute('CREATE INDEX IF NOT EXISTS reviewed_prediction_period ON reviewed_predictions(captured)')
+ db.execute('CREATE INDEX IF NOT EXISTS reviewed_prediction_missing ON reviewed_predictions(id) WHERE deleted=0 AND prediction IS NULL')
 
 
 def freeze(data,record,previous):
