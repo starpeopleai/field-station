@@ -36,8 +36,8 @@ class HandoffTests(unittest.TestCase):
   from http.server import ThreadingHTTPServer
   from unittest.mock import patch
   from archive_bridge import handler
-  with patch.object(Path,'is_mount',return_value=True):
-   server=ThreadingHTTPServer(('127.0.0.1',0),handler(dict(volume=str(self.root),root=str(self.archive),token='test-secret')))
+  with patch('archive_bridge.available',return_value=True):
+   server=ThreadingHTTPServer(('127.0.0.1',0),handler(dict(volume=str(self.root),root=str(self.archive),uuid='fixture',token='test-secret')))
    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
    try:
     url='http://127.0.0.1:'+str(server.server_port)+'/v1/'+self.key+'/'

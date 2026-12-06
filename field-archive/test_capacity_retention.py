@@ -110,11 +110,14 @@ class ReceiverProgressTests(unittest.TestCase):
             def remote(args,stdout,**kwargs):
                 command=shlex.split(args[-1]);action=command[2]
                 if action=='status':return SimpleNamespace(stdout=json.dumps(next(states)).encode())
+                if command[1].endswith('archive_probe.py'):return SimpleNamespace(stdout=json.dumps(dict(verified=True,fingerprint=action)).encode())
                 sid=command[command.index('--session')+1]
                 if sid=='review-race':raise subprocess.CalledProcessError(1,args)
-                if action=='inventory':return SimpleNamespace(stdout=json.dumps(dict(session=sid,files=[])).encode())
+                if action=='inventory':return SimpleNamespace(stdout=json.dumps(dict(session=sid,files=[dict(path='video',bytes=1,sha256=hashlib.sha256(b'x').hexdigest())])).encode())
                 if action=='export':
-                    with tarfile.open(fileobj=stdout,mode='w'):pass
+                    with tarfile.open(fileobj=stdout,mode='w') as bundle:
+                        import io
+                        member=tarfile.TarInfo('video');member.size=1;bundle.addfile(member,io.BytesIO(b'x'))
                     return SimpleNamespace(stdout=None)
                 if action=='evict':evicted.append(sid);return SimpleNamespace(stdout=b'{"unlinked_files": 1}')
                 raise AssertionError(action)
