@@ -199,6 +199,10 @@ def main():
     info=plistlib.loads(subprocess.check_output(['/usr/sbin/diskutil','info','-plist',str(root)]))
     if not root.is_mount() or info.get('VolumeUUID')!=cfg.get('volume_uuid'):raise ValueError('Wrong field SSD')
     if (root/'.field-station-volume').read_text().strip()!=cfg['volume_marker']:raise ValueError('Wrong field marker')
+    if (root/'.catalog-standby-id').is_file():
+        if args.action!='status':raise ValueError('Capacity eviction suspended on the catalog standby')
+        print(json.dumps(dict(offloading=False,phase='catalog_failover',free_bytes=shutil.disk_usage(root).free,candidates=[])))
+        return
     if args.action=='status':
         usage=shutil.disk_usage(root);old=pressure_status(root/'retention/status.json');volumes=storage_pressure(root,cfg,old.get('offloading',False));active=any(v['offloading'] for v in volumes)
         result=dict(epoch=time.time(),offloading=active,free_bytes=usage.free,total_bytes=usage.total,reserve_bytes=cfg['reserve_gib']*1024**3,candidates=[],volumes=volumes)

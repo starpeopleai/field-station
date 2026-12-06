@@ -117,9 +117,11 @@ class Station:
         self.model_training = TrainingControl(ROOT,DATA)
         self.youtube=YouTubeArchive(self,ROOT,DATA,storage_status,start=False)
         self.internet_archive=InternetArchive(self,ROOT,DATA,storage_status,start=False)
-        self.stills=StillsArchive(self,ROOT,DATA)
-        self.youtube.worker.start()
-        self.internet_archive.worker.start()
+        primary_media_available=not (DATA.parent/'.catalog-standby-id').exists()
+        self.stills=StillsArchive(self,ROOT,DATA,start=primary_media_available)
+        if primary_media_available:
+            self.youtube.worker.start()
+            self.internet_archive.worker.start()
 
     @staticmethod
     def data_path(sid):

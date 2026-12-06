@@ -22,7 +22,7 @@ def options(root,cfg):
   if usage.free>=minimum:
    rows.append(dict(path=path,spec=spec,free=usage.free,ratio=usage.free/usage.total,
                     healthy=usage.free>=early,preferred=str(path)==cfg.get('preferred_volume')))
- if root.parent.is_mount() and (root.parent/'.field-station-volume').is_file():add(root,None)
+ if cfg.get('allow_primary_capture',True) and root.parent.is_mount() and (root.parent/'.field-station-volume').is_file():add(root,None)
  for spec in cfg.get('volumes',[]):
   if verified(spec):add(Path(spec['volume']),spec)
  return rows
