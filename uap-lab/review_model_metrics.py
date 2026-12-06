@@ -3,7 +3,9 @@
 No inference or training occurs in the review-save path. Missing pre-review
 predictions remain missing, rather than being reconstructed after seeing labels.
 """
-import copy,json,math,time
+import copy,json,math,sqlite3,time
+from contextlib import closing,contextmanager
+from pathlib import Path
 from datetime import datetime
 from object_model_scores import connect
 from model_settings import LANES,state
@@ -13,6 +15,19 @@ def initialize(db):
  db.execute('CREATE TABLE IF NOT EXISTS reviewed_predictions (id TEXT, lane TEXT, version TEXT, revision INTEGER, captured REAL, day TEXT, light TEXT, reviewed REAL, prediction TEXT, label TEXT, deleted INTEGER, PRIMARY KEY(id,lane))')
  db.execute('CREATE TABLE IF NOT EXISTS reviewed_prediction_records (id TEXT PRIMARY KEY, reviewed REAL, payload TEXT)')
  db.execute('CREATE INDEX IF NOT EXISTS reviewed_prediction_period ON reviewed_predictions(captured)')
+ db.execute('CREATE INDEX IF NOT EXISTS reviewed_prediction_missing ON reviewed_predictions(id) WHERE deleted=0 AND prediction IS NULL')
+
+@contextmanager
+def read_predictions(data):
+ path=Path(data)/'model-inspector/object-scores.sqlite'
+ if path.is_file():
+  with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+   if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reviewed_predictions'").fetchone():
+    yield db
+    return
+ with connect(data,timeout=2) as db:
+  initialize(db)
+  yield db
 
 
 def freeze(data,record,previous):
@@ -65,8 +80,7 @@ def snapshot(data,now=None):
   return series[key]
  for m in models:
   if m.get('available'):entry(m['lane'],m['version'],m.get('settings_revision',0))
- with connect(data,timeout=2) as db:
-  initialize(db)
+ with read_predictions(data) as db:
   missing=db.execute('SELECT COUNT(DISTINCT id) FROM reviewed_predictions WHERE deleted=0 AND prediction IS NULL').fetchone()[0]
   for days in (1,7,30,0):
    buckets={}

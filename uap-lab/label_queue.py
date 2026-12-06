@@ -71,7 +71,8 @@ def detections(data,before='',limit=100,include_obsolete=False):
 def lease_videos(data,keys):
  """Keep actively displayed review sources local; idle tabs expire naturally."""
  if not keys:return
- import fcntl,uuid
+ import fcntl
+ from review_cache_io import review_output
  data=Path(data);data.mkdir(exist_ok=True);now=time.time();path=data/'review-leases.json'
  with (data/'review-leases.lock').open('a') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX)
@@ -80,7 +81,7 @@ def lease_videos(data,keys):
   for key in keys:
    if leases.get(key,0)<now+600:leases[key]=now+900
   if leases!=previous:
-   temp=path.with_suffix('.'+uuid.uuid4().hex+'.tmp');temp.write_text(json.dumps(leases));temp.replace(path)
+   with review_output(path) as output:json.dump(leases,output,separators=(',',':'))
 
 def videos(data,before='',limit=100):
  data=Path(data);root=data/'videos';items=[]

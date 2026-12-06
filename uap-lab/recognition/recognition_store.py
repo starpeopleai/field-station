@@ -93,6 +93,13 @@ class AsyncRecognitionStore:
     self.error=exc
     if not self.ready.done():self.ready.set_exception(exc)
     if future and not future.done():future.set_exception(exc)
+    # A failed frame insert can precede checkpoints callers already await.
+    while True:
+     try:abandoned=self.pending.get_nowait()
+     except queue.Empty:break
+     if abandoned[0]=='commit' and not abandoned[-1].done():
+      abandoned[-1].set_exception(exc)
+     self.pending.task_done()
    finally:
     if store:store.close()
   self.thread=threading.Thread(target=work,daemon=True);self.thread.start()
@@ -100,14 +107,18 @@ class AsyncRecognitionStore:
   import queue
   while True:
    if self.error:raise RuntimeError('Recognition writer failed: '+str(self.error)) from self.error
-   try:self.pending.put(command,timeout=.1);return
+   try:self.pending.put(command,timeout=.1)
    except queue.Full:continue
+   # The writer can exit between the initial check and a successful put.
+   if self.error:raise RuntimeError('Recognition writer failed: '+str(self.error)) from self.error
+   return
  def load(self):return self.ready.result()
  def add(self,generation,row,model):self._put(('add',generation,row,model))
  def commit(self,state,background):
   from concurrent.futures import Future
   future=Future();saved=snapshot(state);self._put(('commit',saved,background.copy() if background is not None else None,future));return future
  def close(self):
-  if not self.error:self._put(('close',))
-  self.thread.join()
+  try:
+   if not self.error:self._put(('close',))
+  finally:self.thread.join()
   if self.error:raise RuntimeError('Recognition writer failed: '+str(self.error)) from self.error

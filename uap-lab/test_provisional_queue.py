@@ -9,6 +9,22 @@ class QueueTests(unittest.TestCase):
   lab.save(self.folder/'manifest.json',dict(state='completed'));(self.data/'runs'/('a'*32)).mkdir();self.job=dict(session_id=self.folder.name,created=time.time(),state='analyzing',run_id='a'*32,classification='unclassified',automatic_deletion=False);lab.save(self.folder/'provisional.json',self.job)
  def tearDown(self):
   [p.stop() for p in reversed(self.patches)];self.tmp.cleanup()
+ def test_listing_reuses_documents_and_tracks_edits_deletes_and_replacements(self):
+  source=self.folder/'provisional.json';override=self.data/'provisional-queue'/(self.folder.name+'.json')
+  lab.save(source,dict(self.job,details={'items':[1]}))
+  q.listing()[0]['details']['items'].append(2)
+  with patch.object(lab,'read',wraps=lab.read) as reads:
+   self.assertEqual(q.listing()[0]['details'],{'items':[1]});reads.assert_not_called()
+  override.parent.mkdir();lab.save(override,dict(state='queued'));self.assertEqual(q.listing()[0]['state'],'queued')
+  lab.save(source,dict(self.job,details={'items':[3]}))
+  lab.save(self.folder/'manifest.json',dict(state='recording'))
+  updated=q.listing()[0];self.assertEqual(updated['details'],{'items':[3]});self.assertEqual(updated['recording_state'],'recording')
+  override.unlink();self.assertEqual(q.listing()[0]['state'],self.job['state'])
+  source.unlink();self.assertEqual(q.listing(),[])
+ def test_transient_failed_read_does_not_poison_the_cache(self):
+  source=self.folder/'provisional.json'
+  with patch.object(lab,'read',return_value=None):self.assertEqual(q._document(source),{})
+  self.assertEqual(q._document(source)['session_id'],self.folder.name)
  def test_negative_is_retained_for_review_not_deleted(self):
   lab.save(self.data/'runs'/self.job['run_id']/'run.json',dict(state='complete',detected_frames=0,frame_count=100,processed_frames=100));q.tick();r=lab.read(self.data/'provisional-queue'/(self.folder.name+'.json'));self.assertEqual(r['state'],'review_required');self.assertEqual(r['classification'],'no_model_match');self.assertTrue(self.folder.exists());self.assertFalse(r['automatic_deletion'])
  def test_failure_never_becomes_negative(self):

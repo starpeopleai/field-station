@@ -1,7 +1,8 @@
 """One object library; model suggestions never imply human approval."""
-import base64,hashlib,json,os,re,threading,time,uuid
+import base64,hashlib,json,os,re,threading,time
 from pathlib import Path
 from label_queue import read
+from review_cache_io import write_library_cache
 from email_training import canonical_label,LABELS
 from retired_data import ids as retired_ids,visible as retirement_visible
 _CACHE={}
@@ -59,7 +60,7 @@ def refresh(data,wait=False):
      # This cache is advisory: listing overlays current labels and clear cutoffs.
      # Disk persistence must never hold the lock serving interactive requests.
      target=cache_path(data);target.parent.mkdir(parents=True,exist_ok=True)
-     temp=target.with_suffix('.'+uuid.uuid4().hex+'.tmp');temp.write_text(json.dumps(dict(schema=1,items=rows)));temp.replace(target)
+     write_library_cache(target,rows)
     except Exception as exc:
      with _LOCK:_ERRORS[name]=str(exc)
     finally:
