@@ -3,6 +3,8 @@ import io
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -44,6 +46,27 @@ class RecoveryTests(unittest.TestCase):
             self.primary / "capture-storage-pool.json",
             dict(volumes=[dict(volume=str(self.buffer), identity="spool")]),
         )
+
+    @unittest.skipUnless(sys.platform == "darwin", "APFS snapshot")
+    @patch("catalog_copy.mounted", return_value=True)
+    def test_appended_journal_is_retried_from_a_stable_revision(self, _):
+        copy = Copy(self.cfg)
+        rel = Path("retention/events.jsonl")
+        source = self.primary / rel
+        source.parent.mkdir()
+        source.write_bytes(b"first\n")
+        original = shutil.copyfileobj
+
+        def append_during_read(reader, writer, size):
+            original(reader, writer, size)
+            if Path(reader.name) == source:
+                with source.open("ab") as journal:
+                    journal.write(b"second\n")
+
+        with patch("catalog_copy.shutil.copyfileobj", side_effect=append_during_read):
+            copy.visit(rel)
+        self.assertEqual((self.standby / rel).read_bytes(), b"first\nsecond\n")
+        self.assertFalse(list(self.primary.glob(".catalog-clone-*")))
 
     @patch("catalog_copy.mounted", return_value=True)
     def test_projection_preserves_wal_and_routes_new_media(self, _):
