@@ -140,7 +140,8 @@ def cutover(cfg):
             or (SYSTEM / "mount.lock").stat().st_uid != 0
             or binding
             != dict(
-                primary_uuid=identity, primary=str(root), physical_name=PHYSICAL_NAME, state_dir=str(state)
+                primary_uuid=identity, primary=str(root), physical_name=PHYSICAL_NAME, state_dir=str(state),
+                mount_method="move-mounted-apfs",
             )
         ):
             raise ValueError("Installed root mount binding does not match")
@@ -153,6 +154,8 @@ def cutover(cfg):
             cfg["standby_uuid"],
         ):
             raise ValueError("Verified recovery drill required")
+        if "encrypted mounted file survives rebind" not in drill.get("checks", []):
+            raise ValueError("Verified encrypted-volume mount move required")
         checkpoint = latest(cfg, time.time())
         if checkpoint.get("source_uuid") != identity or checkpoint.get("projection_version") != 2:
             raise ValueError("Latest field worker has not verified the primary yet")
@@ -206,7 +209,7 @@ def cutover(cfg):
             if info.get("VolumeUUID") != identity or info.get("VolumeName") != PHYSICAL_NAME:
                 raise ValueError("Unexpected disk after rename")
             (state / "maintenance").unlink()
-            # Disk Arbitration supervisor normally unmounts the verified physical label and binds it at the permanent service path.
+            # The supervisor moves the mounted SSD in place, preserving its APFS encryption key.
             deadline = time.monotonic() + 80
             while not original(cfg) and time.monotonic() < deadline:
                 time.sleep(1)
