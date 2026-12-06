@@ -3,6 +3,33 @@ from pathlib import Path
 import numpy as np
 from recognition_store import RecognitionStore
 class StoreTests(unittest.TestCase):
+ def test_queued_checkpoints_fail_promptly_and_reopen_at_last_durable_frame(self):
+  import errno,threading
+  from unittest.mock import patch
+  from recognition_store import AsyncRecognitionStore
+  with tempfile.TemporaryDirectory() as root:
+   path=Path(root)/'results.sqlite';writer=AsyncRecognitionStore(path);writer.load()
+   row=dict(sequence=0,pts_seconds=0,received_epoch=10,observations=[])
+   writer.add('run',row,'model');writer.commit(dict(last_sequence=0),None).result(timeout=5)
+   entered=threading.Event();release=threading.Event()
+   def disk_full(*args):
+    entered.set();release.wait(5)
+    raise OSError(errno.ENOSPC,'disk full')
+   with patch.object(RecognitionStore,'add',disk_full):
+    writer.add('run',dict(row,sequence=1),'model')
+    try:
+     self.assertTrue(entered.wait(5))
+     pending=[writer.commit(dict(last_sequence=1),None) for _ in range(2)]
+    finally:release.set()
+    for checkpoint in pending:
+     with self.assertRaises(OSError) as result:checkpoint.result(timeout=5)
+     self.assertEqual(result.exception.errno,errno.ENOSPC)
+    with self.assertRaises(RuntimeError):writer.close()
+   recovered=RecognitionStore(path)
+   try:
+    self.assertEqual(recovered.load()[0]['last_sequence'],0)
+    self.assertEqual(recovered.db.execute('SELECT sequence FROM frames').fetchall(),[(0,)])
+   finally:recovered.close()
  def test_uncommitted_frames_replay_with_exact_state(self):
   with tempfile.TemporaryDirectory() as root:
    path=Path(root)/'results.sqlite';s=RecognitionStore(path);bg=np.arange(12,dtype=np.float32).reshape(3,4)

@@ -1,15 +1,41 @@
 """Durable provisional review queue. No negative-result deletion is authorized by confidence alone."""
 import threading,time,fcntl,subprocess,sys
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from functools import lru_cache
 import lab
 
 _readers=ThreadPoolExecutor(max_workers=8,thread_name_prefix='provisional-read')
 
+@lru_cache(maxsize=65536)
+def _read_version(path,version):
+    value=lab.read(path)
+    if value is None:
+        # Failed reads must be retried even if the file metadata stays the same.
+        raise ValueError('Unreadable provisional record')
+    if path.name=='manifest.json':
+        return {key:value.get(key) for key in ('state','started_epoch','pre_roll_actual_seconds')}
+    return value
+
+def _document(path):
+    try:
+        stat=path.stat()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return lab.read(path,{})
+    version=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+    try:
+        return _read_version(path,version)
+    except ValueError:
+        return {}
+
 def _read_job(path):
-    job=lab.read(path,{})
-    job.update(lab.read(lab.DATA/'provisional-queue'/(path.parent.name+'.json'),{}))
-    manifest=lab.read(path.parent/'manifest.json',{})
-    return dict(job,recording_state=manifest.get('state'),started_epoch=manifest.get('started_epoch'),pre_roll_actual_seconds=manifest.get('pre_roll_actual_seconds'))
+    job=dict(_document(path))
+    job.update(_document(lab.DATA/'provisional-queue'/(path.parent.name+'.json')))
+    manifest=_document(path.parent/'manifest.json')
+    job.update(recording_state=manifest.get('state'),started_epoch=manifest.get('started_epoch'),pre_roll_actual_seconds=manifest.get('pre_roll_actual_seconds'))
+    return deepcopy(job)
 
 def listing():
     paths=(lab.STATION/'sessions').resolve().glob('*/provisional.json')
