@@ -113,6 +113,7 @@ class Experiments:
         self.large_assembly_worker=threading.Thread(target=lambda:self.assemble_work(large=True),daemon=True)
         self.large_playback_worker=threading.Thread(target=lambda:self.playback_work(large=True),daemon=True)
         self.next_recovery=0
+        if (data.parent/'.catalog-standby-id').is_file():return
         self.resume_pending()
         self.large_worker.start()
         self.large_assembly_worker.start()
@@ -1033,9 +1034,6 @@ class Experiments:
                 self.audio.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.audio.kill()
-        self.playback_worker.join(timeout=8)
-        self.assembly_worker.join(timeout=8)
-        self.worker.join(timeout=8)
-        self.large_worker.join(timeout=8)
-        self.large_assembly_worker.join(timeout=8)
-        self.large_playback_worker.join(timeout=8)
+        for worker in (self.playback_worker,self.assembly_worker,self.worker,self.large_worker,
+                       self.large_assembly_worker,self.large_playback_worker):
+            if worker.is_alive():worker.join(timeout=8)

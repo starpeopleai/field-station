@@ -32,6 +32,8 @@ class Control:
   return self.transaction(change)
  def claim(self):
   def change(state):
+   if ((APP/'storage-recovery/live-catalog/cutover-pending.json').is_file()
+       or (self.root.resolve().parent/'.catalog-standby-id').is_file()):return {}
    try:from .review_trigger import maybe_queue
    except ImportError:from review_trigger import maybe_queue
    maybe_queue(self.root,state,self.present(state)['busy'])

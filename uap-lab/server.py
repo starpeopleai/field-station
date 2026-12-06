@@ -330,6 +330,10 @@ class Handler(BaseHTTPRequestHandler):
             origin=self.headers.get('Origin')
             if self.headers.get('X-Lab-Token')!=TOKEN or (origin and urlsplit(origin).netloc!=self.headers.get('Host')):self.json(dict(error='Reload this page to reconnect securely.'),403);return
             p=urlsplit(self.path);length=int(self.headers.get('Content-Length','0'))
+            if (lab.DATA.parent/'.catalog-standby-id').is_file() and p.path in {
+                    '/api/upload','/api/train','/api/training-control/start','/api/test','/api/model-tests',
+                    '/api/backlog/clear','/api/email-review/delete','/api/omit','/api/objects/omit'}:
+                self.json(dict(error='This operation requires the field media volume.'),503);return
             if p.path=='/api/model-activate':
                 if not 0<length<=4096:raise ValueError('Invalid model activation request')
                 from model_activation import request
@@ -507,20 +511,21 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     from ce5_audio import ce5_history
     threading.Thread(target=ce5_history.monitor_coverage,args=(lab.DATA.parent,),daemon=True).start()
-    from archive_exports import watch as watch_archive
-    threading.Thread(target=watch_archive,daemon=True).start()
-    from provisional_queue import watch as watch_provisional
-    threading.Thread(target=watch_provisional,daemon=True).start()
-    from station_intake import watch_station
-    threading.Thread(target=watch_station,daemon=True).start()
-    for p in (lab.DATA/'runs').glob('*/run.json'):
-        r=lab.read(p,{})
-        if not r.get('detached') and r.get('state') not in ('complete','failed'):r.update(state='failed',error='App restarted before this run finished. Start another test.');lab.save(p,r)
-    threading.Thread(target=lab.watch_training_folder,daemon=True).start()
-    from review_prewarm import watch as warm_review_clips
-    threading.Thread(target=warm_review_clips,args=(lab.DATA,),daemon=True).start()
-    from model_publisher import ModelPublisher
-    PUBLISHER=ModelPublisher()
+    if not (lab.DATA.parent/'.catalog-standby-id').is_file():
+        from archive_exports import watch as watch_archive
+        threading.Thread(target=watch_archive,daemon=True).start()
+        from provisional_queue import watch as watch_provisional
+        threading.Thread(target=watch_provisional,daemon=True).start()
+        from station_intake import watch_station
+        threading.Thread(target=watch_station,daemon=True).start()
+        for p in (lab.DATA/'runs').glob('*/run.json'):
+            r=lab.read(p,{})
+            if not r.get('detached') and r.get('state') not in ('complete','failed'):r.update(state='failed',error='App restarted before this run finished. Start another test.');lab.save(p,r)
+        threading.Thread(target=lab.watch_training_folder,daemon=True).start()
+        from review_prewarm import watch as warm_review_clips
+        threading.Thread(target=warm_review_clips,args=(lab.DATA,),daemon=True).start()
+        from model_publisher import ModelPublisher
+        PUBLISHER=ModelPublisher()
     if os.environ.get('UAP_LAB_LIVE','1')=='1':
         from live_monitor import LiveMonitor
         LIVE=LiveMonitor()
