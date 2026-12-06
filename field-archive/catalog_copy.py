@@ -256,7 +256,12 @@ class Copy:
         if dst.is_symlink() and os.readlink(dst) == target:
             return
         if dst.exists() and not dst.is_symlink():
-            raise OSError("Catalog link conflicts with existing data")
+            # A partial session may have had only excluded video segments before
+            # the exporter registered its verified buffer location.
+            if dst.is_dir() and not any(dst.iterdir()):
+                dst.rmdir()
+            else:
+                raise OSError("Catalog link conflicts with existing data")
         tmp = dst.with_name(".link-" + dst.name)
         tmp.unlink(missing_ok=True)
         tmp.symlink_to(target)

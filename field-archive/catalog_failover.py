@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import signal
 import subprocess
 import time
 
@@ -102,6 +103,65 @@ def launch(*args):
     return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=60)
 
 
+def processes():
+    rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid=,uid=,state=,lstart="], text=True)
+    table = {}
+    for row in rows.splitlines():
+        fields = row.split(None, 4)
+        if len(fields) == 5 and fields[2] == str(os.getuid()) and not fields[3].startswith("Z"):
+            table[int(fields[0])] = (int(fields[1]), fields[4])
+    return table
+
+
+def descendants(job, table):
+    match = re.search(rb"^\s*pid = (\d+)", job.stdout, re.MULTILINE)
+    if not match:
+        return {}
+    pending = [int(match[1])]
+    found = {}
+    while pending:
+        parent = pending.pop()
+        for pid, (ppid, started) in table.items():
+            if ppid == parent and pid not in found:
+                found[pid] = started
+                pending.append(pid)
+    return found
+
+
+def drain_children(tracked):
+    if not tracked:
+        return
+
+    def remaining():
+        table = processes()
+        return {
+            int(pid) for pid, started in tracked.items() if table.get(int(pid), (None, None))[1] == started
+        }
+
+    for sig, grace in ((signal.SIGTERM, 12), (signal.SIGKILL, 3)):
+        for pid in remaining():
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + grace
+        while remaining() and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if not remaining():
+            return
+    raise OSError("Previously supervised field workers are still running")
+
+
+def bootstrap(domain, name, path):
+    deadline = time.monotonic() + 15
+    while launch("print", domain + "/" + name).returncode:
+        if not launch("bootstrap", domain, path).returncode:
+            return
+        if time.monotonic() >= deadline:
+            raise OSError("Could not load " + name)
+        time.sleep(0.5)
+
+
 def jobs(cfg):
     domain = "gui/" + str(os.getuid())
     report = launch("print-disabled", domain)
@@ -109,10 +169,12 @@ def jobs(cfg):
         raise OSError("Cannot establish launchd state")
     disabled = set(re.findall(r'"([^"]+)"\s*=>\s*(?:true|disabled)', report.stdout.decode()))
     plan = {}
+    table = processes() if cfg["jobs"] else {}
     for name, filename in cfg["jobs"].items():
         if name in disabled:
             continue
-        plan[name] = dict(path=filename, loaded=launch("print", domain + "/" + name).returncode == 0)
+        job = launch("print", domain + "/" + name)
+        plan[name] = dict(path=filename, loaded=job.returncode == 0, children=descendants(job, table))
     return plan
 
 
@@ -121,11 +183,20 @@ def quiesce(plan):
     for name in plan:
         if launch("disable", domain + "/" + name).returncode:
             raise OSError("Could not fence " + name)
-    for name in plan:
-        if launch("print", domain + "/" + name).returncode == 0:
+    tracked = {}
+    table = processes() if plan else {}
+    for name, item in plan.items():
+        tracked.update(item.get("children", {}))
+        job = launch("print", domain + "/" + name)
+        if job.returncode == 0:
+            tracked.update(descendants(job, table))
             launch("bootout", domain + "/" + name)
-            if launch("print", domain + "/" + name).returncode == 0:
-                raise OSError("Still running: " + name)
+            deadline = time.monotonic() + 12
+            while launch("print", domain + "/" + name).returncode == 0:
+                if time.monotonic() >= deadline:
+                    raise OSError("Still running: " + name)
+                time.sleep(0.25)
+    drain_children(tracked)
 
 
 def resume(cfg, plan):
@@ -136,9 +207,7 @@ def resume(cfg, plan):
             continue
         if launch("enable", domain + "/" + name).returncode:
             raise OSError("Could not enable " + name)
-        if launch("print", domain + "/" + name).returncode:
-            if launch("bootstrap", domain, item["path"]).returncode:
-                raise OSError("Could not start " + name)
+        bootstrap(domain, name, item["path"])
 
 
 def latest(cfg, at):

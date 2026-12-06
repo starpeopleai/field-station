@@ -49,6 +49,10 @@ When one archive SSD is busy, new capacity packages prefer an idle eligible SSD.
 
 ## Live catalog failover on the field Mac
 
+Native motion exports keep their video segments on the registered SSD that holds the capture generation. A station session points to that location, where the export and its original share the same video blocks. If an export requires a cross-volume copy, the exporter checks the remaining bytes and reserves 32 GiB on the destination. A deferred export retains its source for a later attempt.
+
+To recover an unpublished partial export on the working SSD, run `rehome_partial_session.py --config CONFIG --session SESSION_ID --generation GENERATION` from `field-archive`. The tool requires the original closed generation on the verified buffer SSD. It compares each partial file with the surviving original before exchanging the session directory and recording the verified bytes in the internal recovery journal. Repeating the same command resumes an interrupted exchange.
+
 The physical working volume uses the name `UFO-Field-Primary`. Station services continue to open `/Volumes/UFO-Field-Working-Files`. A root-owned LaunchDaemon binds the primary APFS UUID to that path. A separate APFS sparse bundle on the Mac's internal SSD holds a writable catalog standby. The buffer SSD receives new camera generations and radio data during failover.
 
 The replica copies session manifests, the session and detection indexes, manual recording references, review decisions, event metadata, selected model and station settings, and archive receipts. It uses SQLite online backups for committed WAL transactions. The filesystem listener starts before the initial scan. A new listener or dropped events trigger reconciliation, including deletions. Each incremental checkpoint requires a new source event, a drained journal through that event, readable catalog rows, and a verified standby identity. The default SQLite refresh interval is 90 seconds. The default maximum accepted age for both the filesystem and SQLite checkpoints is five minutes.

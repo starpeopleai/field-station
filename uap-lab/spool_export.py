@@ -7,6 +7,14 @@ from spool_events import atomic
 
 def export_event(root,path):
     event=json.loads(path.read_text())
+    if event.get('kind')=='sustained_motion' and event.get('state')!='exported':
+        from spool_session_storage import active_export
+        with active_export(path) as acquired:
+            if acquired:return _export_event(root,path,event)
+        return
+    return _export_event(root,path,event)
+
+def _export_event(root,path,event):
     if event.get('state')=='exported':return
     sustained=event.get('kind')=='sustained_motion'
     if sustained:
@@ -22,14 +30,21 @@ def export_event(root,path):
         raise ValueError('Sustained event source has a gap; keeping the original segments for recovery')
     closed=(generation/'closed.json').exists()
     if relevant[-1]['end']<event['end_pts'] and not closed:return
-    folder=lab.STATION/'sessions'/event['session_id'];folder.mkdir(exist_ok=True);segments_dir=folder/'buffer-segments';segments_dir.mkdir(exist_ok=True)
+    from spool_session_storage import prepare,retain_segment
+    prepare(lab.STATION,generation,folder)
+    folder.mkdir(exist_ok=True);segments_dir=folder/'buffer-segments';segments_dir.mkdir(exist_ok=True)
+    if generation.stat().st_dev != segments_dir.stat().st_dev:
+        config=lab.STATION/'capture-storage-pool.json'
+        policy=json.loads(config.read_text()) if config.exists() else {}
+        reserve=max(policy.get('minimum_free_bytes',0),policy.get('rotation_free_bytes',2*1024**3))
+        missing=sum((generation/s['file']).stat().st_size for s in relevant if not (segments_dir/s['file']).exists())
+        if shutil.disk_usage(segments_dir).free-missing<reserve:
+            return  # Keep the event and its source-generation pin pending.
     start=max(event['start_pts'],relevant[0]['start']);end=min(event['end_pts'],relevant[-1]['end'])
     anchor=event['frame_epoch']-event['onset_pts'];segments=[]
     for original in relevant:
         segment=dict(original,start_epoch=anchor+original['start'],end_epoch=anchor+original['end']);source=generation/segment['file'];dest=segments_dir/segment['file']
-        if not dest.exists():
-            try:os.link(source,dest)
-            except OSError:shutil.copy2(source,dest)
+        retain_segment(source,dest)
         segments.append(segment)
         for bucket in range(max(0,math.floor(segment['start'])-1),math.ceil(segment['end'])+1):
             source=generation/f'frame-times-{bucket:09d}.jsonl'
