@@ -20,18 +20,20 @@ class RefreshTests(unittest.TestCase):
 
  def test_cache_persistence_does_not_block_interactive_lock(self):
   with tempfile.TemporaryDirectory() as tmp:
-   root=Path(tmp);entered=threading.Event();release=threading.Event();original=Path.write_text
-   def write(path,*args,**kwargs):
-    if path.suffix=='.tmp':entered.set();release.wait(5)
-    return original(path,*args,**kwargs)
+   root=Path(tmp);entered=threading.Event();release=threading.Event()
+   original=library.write_library_cache
+   def write(path,rows):
+    entered.set();release.wait(5)
+    return original(path,rows)
    try:
-    with patch.object(library,'collect',return_value=[]),patch.object(Path,'write_text',write):
+    with patch.object(library,'collect',return_value=[]),patch.object(library,'write_library_cache',write):
      library.refresh(root);self.assertTrue(entered.wait(2))
      acquired=library._LOCK.acquire(timeout=.2)
      try:self.assertTrue(acquired)
      finally:
       if acquired:library._LOCK.release()
      done=library._BUILDING[str(root)];release.set();self.assertTrue(done.wait(2))
+     self.assertEqual(library.read(library.cache_path(root),None),{'schema':1,'items':[]})
    finally:release.set();library.invalidate()
 
  def test_arrival_is_visible_while_historical_refresh_is_blocked(self):
