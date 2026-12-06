@@ -147,3 +147,33 @@ class CatalogSnapshotTests(unittest.TestCase):
                 with self.assertRaises(OSError):recovery_snapshot.snapshot(cfg,{})
                 self.assertEqual(output.read_bytes(),content)
                 self.assertEqual(list(output.parent.iterdir()),[output])
+
+
+class WriterSchedulingTests(unittest.TestCase):
+    def test_busy_writer_queues_the_next_unit(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp,ThreadPoolExecutor(max_workers=1) as executor:
+            volume=Path(tmp);locks=volume/'locks';started=threading.Event()
+            def write_next():
+                started.set()
+                with pool.writer_slot(locks,volume):return 'verified'
+            with pool.writer_slot(locks,volume):
+                future=executor.submit(write_next)
+                self.assertTrue(started.wait(2))
+                with self.assertRaises(BlockingIOError):
+                    with pool.writer_slot(locks,volume,wait=False):pass
+                self.assertFalse(future.done())
+            self.assertEqual(future.result(timeout=2),'verified')
+
+    def test_new_archives_prefer_an_idle_destination(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            stores=[dict(volume=v,root=str(Path(tmp)/v)) for v in ('primary','secondary')]
+            @contextmanager
+            def slot(directory,volume,wait):
+                if volume=='primary':raise BlockingIOError
+                yield
+            with patch.object(pool,'available',return_value=True),patch.object(pool.shutil,'disk_usage',return_value=SimpleNamespace(free=128)),patch.object(pool,'writer_slot',side_effect=slot):
+                self.assertEqual(pool.choose_store(stores,'a'*64,10,64,'locks'),stores[1])

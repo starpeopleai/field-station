@@ -84,7 +84,11 @@ def run(cfg):
  with (root/'worker.lock').open('a') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return
-  state=dict(started=time.time(),phase='connecting',verified=[],errors=[]);save(root/'status.json',state)
+  status_path=root/'status.json'
+  try:previous=json.loads(status_path.read_text())
+  except (FileNotFoundError,ValueError):previous={}
+  retry=set(previous.get('retry_units',[]))|{e['unit'] for e in previous.get('errors',[]) if 'unit' in e}
+  state=dict(started=time.time(),phase='connecting',verified=[],errors=[],retry_units=sorted(retry));save(status_path,state)
   def remote(code):
    payload=base64.b64encode(code.encode()).decode()
    return subprocess.check_output([cfg['python'],cfg['ssh_helper'],'python3 -c '+shlex.quote("import base64;exec(base64.b64decode("+repr(payload)+"))")],timeout=600,text=True)
@@ -104,6 +108,7 @@ def run(cfg):
   host=cfg.get('transport_host',creds['ip'])
   if cfg.get('host_key_alias') and not cfg.get('rsync_shell'):ssh_command+=' -o HostKeyAlias='+shlex.quote(cfg['host_key_alias'])
   peer='field' if cfg.get('rsync_shell') else creds['username']+'@'+host
+  units.sort(key=lambda unit:(unit['name']!='recovery/configuration',unit['name'] not in retry))
   state['total']=len(units)
   for unit in units:
    if not volume.is_mount() or volume.stat().st_dev!=device:raise ValueError('Archive drive disconnected')
@@ -127,7 +132,7 @@ with urlopen(Request(url,headers={'Authorization':'Bearer '+cfg['token']}),timeo
 print(json.dumps(release_cached_archive('/Volumes/UFO-SWR/field-archive','/Volumes/UFO-Field/sessions',KEY,PROOF,unit,cfg['url']+'/v1/'+KEY)))'''.replace('KEY',repr(key)).replace('PROOF',repr(proof))
     result=json.loads(remote(code));state['offloaded_bytes']=state.get('offloaded_bytes',0)+result.get('bytes',0)
    if not changed and old.get('verified_at') and not old.get('pending_files'):
-    state['verified'].append(name)
+    state['verified'].append(name);retry.discard(name);state['retry_units']=sorted(retry)
     try:handoff()
     except Exception as exc:state['errors'].append(dict(unit=name,error=error_summary(exc)))
     continue
@@ -164,7 +169,7 @@ print(json.dumps(out))'''.replace('SOURCE',repr(unit['source'])).replace('NAMES'
      proof[n]=e['sha256'];signatures[n]=unit['files'][n];destination[n]=[p.stat().st_size,p.stat().st_mtime_ns]
     if proof:save(receipt,dict(verified_at=None if pending else time.time(),source=unit['source'],source_signatures=signatures,destination_signatures=destination,hashes=proof,pending_files=pending,source_deleted=False))
     if pending:raise ValueError('Changed or corrupt files will retry: '+', '.join(pending[:5]))
-    state['verified'].append(name);handoff()
+    state['verified'].append(name);retry.discard(name);state['retry_units']=sorted(retry);handoff()
    except Exception as exc:state['errors'].append(dict(unit=name,error=error_summary(exc)))
    save(root/'status.json',state)
   state.update(phase='retry_pending' if state['errors'] else 'complete',current=None,finished=time.time());save(root/'status.json',state)

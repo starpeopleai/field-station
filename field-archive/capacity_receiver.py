@@ -58,7 +58,7 @@ def run(cfg):
                     progress('transferring',sid)
                     unit=json.loads(remote('inventory',['--session',sid]));key=fingerprint(unit)
                     required=sum(e['bytes']+1024 for e in unit['files'])+10240
-                    store=choose_store(stores,key,required,cfg['archive_reserve_gib']*1024**3)
+                    store=choose_store(stores,key,required,cfg['archive_reserve_gib']*1024**3,cfg.get('io_lock_dir'))
                     with writer_slot(cfg.get('io_lock_dir'),store['volume']):
                         if not available(store):raise OSError('Archive disconnected')
                         dest=Path(store['root']);dest.mkdir(exist_ok=True)

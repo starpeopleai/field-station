@@ -27,16 +27,23 @@ def destinations(cfg):
     return [primary, *cfg.get('additional_stores', [])]
 
 
-def choose_store(stores, key, size, reserve):
+def choose_store(stores, key, size, reserve, lock_dir=None):
     mounted = [s for s in stores if available(s)]
     for store in mounted:
         folder = Path(store['root']) / key
         if not folder.is_symlink() and (folder / 'recording.tar').is_file():
             return store
-    for store in mounted:
-        if shutil.disk_usage(store['volume']).free >= size + reserve:
-            return store
-    raise OSError('No mounted archive destination has room above its reserve')
+    suitable = [s for s in mounted if shutil.disk_usage(s['volume']).free >= size + reserve]
+    if not suitable:
+        raise OSError('No mounted archive destination has room above its reserve')
+    for store in suitable:
+        # Probe occupancy. Admission and the final capacity check still happen under the transfer lock.
+        try:
+            with writer_slot(lock_dir, store['volume'], wait=False):
+                return store
+        except BlockingIOError:
+            continue
+    return suitable[0]
 
 
 def signature(path):
@@ -44,7 +51,7 @@ def signature(path):
     return [stat.st_size, stat.st_mtime_ns]
 
 @contextmanager
-def writer_slot(directory, volume):
+def writer_slot(directory, volume, *, wait=True):
     """Serialize admission and transfers to the same physical disk across workers."""
     if not directory:
         yield
@@ -52,5 +59,5 @@ def writer_slot(directory, volume):
     path = Path(directory)
     path.mkdir(parents=True,exist_ok=True)
     with (path/f'{Path(volume).stat().st_dev}.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        fcntl.flock(lock,fcntl.LOCK_EX if wait else fcntl.LOCK_EX|fcntl.LOCK_NB)
         yield
