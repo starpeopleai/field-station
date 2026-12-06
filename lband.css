@@ -1,0 +1,52 @@
+#liveTelemetry {
+  --radar-plot-width: 250px;
+  --radar-plot-gap: 28px;
+}
+#liveTelemetry > #rfOverlay.with-lband,
+#liveTelemetry:has(> .with-lband) > .air-radar {
+  width: calc(2 * var(--radar-plot-width) + var(--radar-plot-gap));
+  grid-template-columns: repeat(2, var(--radar-plot-width));
+  column-gap: var(--radar-plot-gap);
+}
+#liveTelemetry > #rfOverlay.with-lband { grid-template-rows: 46px minmax(277px,1fr); }
+#liveTelemetry > #rfOverlay.with-lband .rf-heading { grid-column: 1 / -1; }
+#rfOverlay #lbandPanel { grid-column: 2; grid-row: 2; align-self: stretch; }
+#liveTelemetry #rfOverlay.with-lband #rfWide { grid-column: 1; grid-row: 2; }
+#lbandPanel {
+  width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; box-sizing: border-box; color: inherit; background: transparent;
+  display: grid; grid-template-rows: auto minmax(0,1fr) auto auto; row-gap: 2px; min-height: 0;
+  text-align: left; font: 11px/1.35 var(--app-font, monospace);
+}
+#lbandPanel .lband-heading, #lbandPanel .lband-ticks, #lbandPanel .lband-meta {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 2px 6px;
+}
+#lbandPanel h3 { margin: 0; font: inherit; color: inherit; }
+#lbandPanel button {
+  appearance: none; border: 0; border-radius: 0; background: transparent;
+  color: inherit !important; padding: 2px 0 2px 6px; cursor: pointer; text-decoration: underline; font: inherit;
+}
+#lbandPanel button:focus-visible { outline: 1px solid currentColor; }
+#lbandPanel canvas {
+  display: block; position: static; width: 100%; height: 100%; min-height: 0; contain: size; margin: 0;
+  background: transparent; touch-action: pan-y; image-rendering: pixelated;
+}
+#lbandPanel .lband-ticks, #lbandPanel .lband-meta { color: inherit; font-size: 10px; }
+#lbandPanel .lband-legend {
+  display: inline-block; width: 24px; height: 4px; vertical-align: middle;
+  background: linear-gradient(to right, transparent, currentColor);
+}
+#lbandPanel .lband-detail { margin: 7px 0 0; }
+#lbandDialog {
+  inset: 0; margin: 0; box-sizing: border-box; width: 100%; height: 100dvh;
+  max-width: none; max-height: none; padding: 0; border: 0; background: transparent; overflow: auto;
+}
+#lbandDialog::backdrop { background: transparent; }
+#lbandDialog #lbandPanel {
+  height: 100%; grid-template-rows: auto minmax(1px,1fr) auto auto auto;
+  padding: max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right))
+           max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+}
+@media (max-width: 600px) {
+  #liveTelemetry { --radar-plot-width: 180px; --radar-plot-gap: 16px; }
+  #liveTelemetry > #rfOverlay.with-lband { grid-template-rows: 50px minmax(200px,1fr); }
+}
