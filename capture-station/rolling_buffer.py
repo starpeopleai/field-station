@@ -46,7 +46,8 @@ class RollingBuffer:
                 if previous.is_dir():save(previous/'closed.json',dict(closed_epoch=time.time()))
             for directory in ([] if self.durable else self.root.glob('run-*')):
                 if directory.is_dir() and not directory.is_symlink():shutil.rmtree(directory)
-            self.path=self.root/('run-'+secrets.token_hex(8));self.path.mkdir(mode=0o700)
+            from storage_pool import allocate
+            self.path=allocate(self.root,'run-'+secrets.token_hex(8))
             self.segments=[];self._known=set();self._rf_stamp=None;self._csv_offset=0;self.anchor=None;self.error=None;self.generation+=1
             if self.durable:
                 save(self.path/"generation.json",dict(created_epoch=time.time(),width=1920,height=1080,segment_list_append=True))

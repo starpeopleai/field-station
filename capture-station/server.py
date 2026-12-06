@@ -60,7 +60,7 @@ def command(args):
     except (OSError, subprocess.TimeoutExpired) as e:
         return str(e)
 
-def storage_status():
+def storage_status(next_generation=False):
     try:
         if VOLUME:
             volume = Path(VOLUME)
@@ -72,6 +72,14 @@ def storage_status():
         from spool_volume import require_spool_volume
         spool_volume=require_spool_volume(os.environ.get('CAPTURE_BUFFER_ROOT','/dev/shm'))
         spool=shutil.disk_usage(spool_volume) if spool_volume else disk
+        spool_root=Path(os.environ.get('CAPTURE_BUFFER_ROOT','/dev/shm'))
+        if (spool_root.parent/'capture-storage-pool.json').is_file():
+            generation=read_json(spool_root/'active.json',{}).get('generation')
+            if generation and (spool_root/generation).is_dir():
+                from storage_pool import rotation_target
+                source=spool_root/generation
+                if next_generation:source=rotation_target(spool_root,source) or source
+                spool=shutil.disk_usage(source)
         return dict(available=True, free=min(disk.free,spool.free), total=disk.total, path=str(DATA), volume=VOLUME, spool_free=spool.free, error=None)
     except OSError as e:
         return dict(available=False, free=0, total=0, path=str(DATA), volume=VOLUME, error=str(e))
@@ -482,7 +490,11 @@ class Station:
                         self.active = None
                         self.experiments.resume_exports()
                         self.spawn_camera()
-                    storage=storage_status()
+                    if self.proc and not self.active and not getattr(self,'preview_only',False):
+                        from storage_pool import rotation_target
+                        if rotation_target(self.buffer.root,self.buffer.path):
+                            self.stop_camera();self.spawn_camera()
+                    storage=storage_status(next_generation=not self.proc or getattr(self,'preview_only',False))
                     recovery=update_pause(storage,self.experiments.storage_reserve(),read_json(RUN/'storage-recovery.json',{}))
                     preview_only=getattr(self,'capture_paused',False) or not available or recovery['paused']
                     if self.proc and preview_only!=getattr(self,'preview_only',False):

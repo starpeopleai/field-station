@@ -8,7 +8,11 @@ from storage_recovery import update_pause
 class CapturePriorityTests(unittest.TestCase):
  def test_background_has_no_hidden_reservation(self):
   e=object.__new__(Experiments);e.storage_reserve=lambda:80*1024**3
-  self.assertEqual(e.background_reserve(),80*1024**3)
+  with tempfile.TemporaryDirectory() as tmp:
+   e.run=Path(tmp)
+   self.assertEqual(e.background_reserve(),80*1024**3)
+   save(e.run/'storage-policy.json',dict(background_reserve_gib=90))
+   self.assertEqual(e.background_reserve(),90*1024**3)
   self.assertFalse(update_pause({'available':True,'free':95*1024**3},e.storage_reserve(),{'paused':True})['paused'])
  def test_retired_session_is_not_prepared_again(self):
   with tempfile.TemporaryDirectory() as tmp:

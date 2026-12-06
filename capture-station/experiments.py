@@ -137,8 +137,8 @@ class Experiments:
         return max(float(policy.get('reserve_gib',0)),float(load(self.run/'storage-policy.json',{}).get('reserve_gib',0)))*1024**3
 
     def background_reserve(self):
-        # Use the configured policy without an additional hidden reservation.
-        return self.storage_reserve()
+        policy=load(self.run/'storage-policy.json',{})
+        return max(self.storage_reserve(),float(policy.get('background_reserve_gib',0))*1024**3)
 
     def prepare_selected_stills(self,folder,source,info):
         frames=folder/'frames';frames.mkdir(exist_ok=True)
@@ -806,9 +806,11 @@ class Experiments:
             if m.get('video_playback',{}).get('state')=='completed' and target.is_file():return
             source=folder/'video.mkv'
             if not source.exists():return # Legacy MP4 already is the source.
-            if self.storage()['free']<self.background_reserve()+max(32*1024**2,int(source.stat().st_size*.15)):
-                raise StorageWait('Waiting for space to create playback MP4')
             info=self.probe(source);stream=info['streams'][0]
+            ratio=1.02 if stream['codec_name']=='h264' else .15
+            required=32*1024**2+int(source.stat().st_size*ratio)
+            if min(self.storage()['free'],shutil.disk_usage(folder).free)<self.background_reserve()+required:
+                raise StorageWait('Waiting for space to create playback MP4')
             expected=m.get('capture_stats',{}).get('frame') or int(stream.get('nb_frames') or 0)
             temporary=folder/'video-playback-tmp.mp4'
             args=[self.ffmpeg,'-progress',str(folder/'playback-progress.txt'),'-hide_banner','-loglevel','warning','-nostdin','-y','-threads','1','-i',str(source),
@@ -833,7 +835,7 @@ class Experiments:
                     while proc.poll() is None:
                         self.io_gate(proc)
                         if self.station.exiting.wait(.2):raise OSError('Playback creation paused by shutdown')
-                        if not self.storage()['available'] or self.storage()['free']<self.background_reserve():
+                        if not self.storage()['available'] or min(self.storage()['free'],shutil.disk_usage(folder).free)<self.background_reserve():
                             raise StorageWait('Waiting for SSD space during playback creation')
                     if proc.returncode:raise OSError('MP4 encoding failed; see playback-encode.log')
                 output=self.probe(temporary);out=output['streams'][0]
@@ -859,6 +861,7 @@ class Experiments:
                     proc.terminate()
                     try:proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:proc.kill();proc.wait()
+                temporary.unlink(missing_ok=True)
                 setattr(self,('large_playback_proc' if large else 'playback_proc') if background else ('large_processing_proc' if large else 'processing_proc'),None)
 
     def playback_work(self,large=False):

@@ -44,7 +44,7 @@ def _restore_remote(folder):
  if not re.fullmatch('[a-f0-9]{64}',key):return False
  config=read(Path.home()/'.config/ufo-files/archive-bridge.json',{})
  if not config.get('url') or not config.get('token'):return False
- known=any(read(Path(base)/key/'remote-copy.json',{}).get('verified') for base in read(root/'retention-policy.json',{}).get('review_archive_roots',[]))
+ known=read(root/'retention/archive-handoffs'/(key+'.json'),{}).get('verified') or any(read(Path(base)/key/'remote-copy.json',{}).get('verified') for base in read(root/'retention-policy.json',{}).get('review_archive_roots',[]))
  if not known:return False
  def request(name):return urllib.request.urlopen(urllib.request.Request(config['url']+'/v1/'+key+'/'+name,headers={'Authorization':'Bearer '+config['token']}),timeout=60)
  with request('manifest.json') as response:unit=json.load(response)
