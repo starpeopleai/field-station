@@ -33,7 +33,7 @@ static void receive(ConstFSEventStreamRef stream, void *ctx, size_t count,
         if (getenv("CATALOG_EVENT_TRACE")) fprintf(stderr,"%llu %x %s\n",
             (unsigned long long)ids[i],flags[i],names[i]);
         if (flags[i] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
-                        kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped)) {
+                        kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagEventIdsWrapped)) {
             sqlite3_bind_int64(rescan,1,(sqlite3_int64)ids[i]); step(rescan);
         }
         if (strncmp(names[i],root,prefix)==0 && names[i][prefix]=='/') {
