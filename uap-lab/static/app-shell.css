@@ -126,3 +126,8 @@ button.station-action-pending::after {
 @media(prefers-reduced-motion:reduce){button.station-action-pending::after{animation:none}}
 
 #stationSettings > .settings-option{margin-block-start:16px}
+
+/* The camera header can also host controls used by other views. */
+#stationWeather[data-off-camera] > svg,
+#stationWeather[data-off-camera] .camera-weather-readings,
+#stationWeather[data-off-camera] .camera-weather-readings + [aria-hidden="true"] { display:none!important }
