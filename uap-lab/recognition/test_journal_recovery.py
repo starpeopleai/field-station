@@ -1,6 +1,7 @@
 import json,sqlite3,tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
+from contextlib import closing
 from journal_recovery import recover_event_journal
 
 class RecoveryTests(unittest.TestCase):
@@ -23,6 +24,15 @@ class RecoveryTests(unittest.TestCase):
   audit=json.loads((self.folder/'analysis-recovery.json').read_text())
   self.assertFalse(audit['global_motion_metrics_available'])
   self.assertEqual(recover_event_journal(self.journal,self.dbpath,dict(generation='new')),0)
+ def test_replay_applies_capture_time_to_motion_triggers(self):
+  data=self.root/'uap-lab'/'recognition';data.mkdir(parents=True)
+  dbpath=data/'results.sqlite';self.dbpath.rename(dbpath)
+  (self.root/'station-settings.json').write_text(json.dumps(dict(retain_anomalous_only=True,anomalous_retention_changes=[dict(epoch=100.03,enabled=True)])))
+  with closing(sqlite3.connect(dbpath)) as db, db:
+   for seq,label in [(2,'not_anomalous'),(3,'anomalous')]:
+    db.execute('UPDATE frames SET observations=? WHERE sequence=?',(json.dumps([dict(box=[1,2,3,4],suggested_label=label)]),seq))
+  self.assertEqual(recover_event_journal(self.journal,dbpath,dict(generation='new')),3)
+  self.assertEqual([r[2].get('anomalous_trigger_boxes') for r in self.records],[None,[],[[1,2,3,4]]])
  def test_gap_does_not_acknowledge_missing_or_later_frames(self):
   db=sqlite3.connect(self.dbpath);db.execute('DELETE FROM frames WHERE sequence=2');db.commit();db.close()
   with self.assertRaisesRegex(ValueError,'Missing durable'):recover_event_journal(self.journal,self.dbpath,dict(generation='new'))

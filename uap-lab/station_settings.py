@@ -3,7 +3,7 @@ import detection_zone
 import fcntl,time
 from pathlib import Path
 from retired_data import read,save
-SWITCHES={'daytime_detection':False,'nighttime_detection':True,'live_streaming':True}
+SWITCHES={'daytime_detection':False,'nighttime_detection':True,'live_streaming':True,'retain_anomalous_only':False}
 DELAYS=(10800,21600,43200,86400)
 NEGATIVE_LIMITS=(250,500,1000,2500,5000)
 TRAINING_THRESHOLDS=(100,250,500,1000,2500,5000,10000,25000,50000,100000)
@@ -37,6 +37,9 @@ def update(root,value):
  with (root/'station-settings.lock').open('a') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX)
   current=read(root/'station-settings.json',{})
+  if 'retain_anomalous_only' in value:
+   from capture_retention import record_change
+   record_change(current,value['retain_anomalous_only'],time.time())
   if value.get('auto_training_enabled') is True and current.get('auto_training_enabled') is not True:current['auto_training_enabled_epoch']=time.time()
   if 'negative_backlog_enabled' in value or 'negative_backlog_limit' in value:
    from negative_backlog import policy as negative_policy

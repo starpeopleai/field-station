@@ -10,6 +10,7 @@ from native_tracks import NativeTracks
 from recognition_store import AsyncRecognitionStore as RecognitionStore
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
 import detection_zone
+from capture_retention import RetentionHistory, capture_metrics
 from native_motion import NativeMotion
 from native_frames import timing_rows
 from temporal_runtime import TemporalRuntime
@@ -95,9 +96,14 @@ def run(config,output,stop,start_segment=None,stop_segment=None):
   row,future=pending.popleft();wait_started=time.perf_counter();results=future.result();stages['classification_wait']+=time.perf_counter()-wait_started
   if any('error' in result for result in results):raise ValueError('Object classification failed; source retained for retry')
   indices=row.pop('classification_indices');apply_results(row['observations'],indices,results,policy)
+  anomalous_only=retention.enabled_at(row['received_epoch'])
+  if sink:
+   timing,boxes,metrics=row.pop('motion_input')
+   metrics=capture_metrics(metrics,row['observations'],anomalous_only)
+   sink.submit(timing,boxes,metrics,state['generation'],health,state)
   if sustained:sustained.update(state['generation'],row,state['model'])
   crops=row.pop('alert_crops',[])
-  if alerts:alerts.submit(state['generation'],row,indices,crops)
+  if alerts:alerts.submit(state['generation'],row,indices,crops,anomalous_only=anomalous_only)
   row.pop('alert_frame',None);row.pop('alert_color_source',None)
   if preview is not None and row.get('preview_bgr') is not None:preview.submit(row.pop('preview_bgr'),row['observations'],row,state['generation'],state['model'])
   store.add(state['generation'],row,state['model']);state['frames']+=1;state['proposals']+=len(row['observations']);state['frames_with_proposals']=state.get('frames_with_proposals',0)+bool(row['observations']);state['appearance_inferences']=state.get('appearance_inferences',0)+len(results);state['below_minimum_size']=state.get('below_minimum_size',0)+len(row['observations'])-len(results);run_frames+=1
@@ -147,7 +153,9 @@ def run(config,output,stop,start_segment=None,stop_segment=None):
      prefetched=(str(next_source),next_entry['sha256'],verifier.submit(verify_source,next_source,next_entry['sha256']))
     timings=timing_rows(folder,entry['start'],entry['end']);pts_values=[t['pts_seconds'] for t in timings];health=read(folder/'capture-health.json',{});stages['source_verification']+=time.perf_counter()-source_started;previous_finish=time.perf_counter()
     display_current=preview is not None and time.time()-entry.get('end_epoch',0)<3
-    zone=detection_zone.settings(read(output.parent.parent/"station-settings.json",{}))
+    station_settings=read(output.parent.parent/'station-settings.json',{})
+    zone=detection_zone.settings(station_settings)
+    retention=RetentionHistory(station_settings)
     unavailable_pts=[]
     for image,header in decoder.frames(source,preview_interval=.2 if display_current else 0,color=True):
      frame_started=time.perf_counter();stages['decode_wait']+=frame_started-previous_finish
@@ -170,7 +178,6 @@ def run(config,output,stop,start_segment=None,stop_segment=None):
      if boxes and zone['zone_enabled']:
       boxes=detection_zone.filter_boxes(boxes,image.shape,zone['zone_bounds'])
       metrics=dict(metrics,candidate_count=len(boxes))
-     if sink:sink.submit(timing,boxes,metrics,state['generation'],health,state)
      observations=tracker.update(seq,pts,boxes);encoded=[];indices=[];contexts=[]
      for observation_index,observation in enumerate(observations):
       x,y,w,h=observation['box'];crop=image[y:y+h,x:x+w]
@@ -186,6 +193,7 @@ def run(config,output,stop,start_segment=None,stop_segment=None):
       encoded.append(data.tobytes());indices.append(observation_index)
      temporal.observe_many(observations,tracker.tracks,pts,image.shape[1],image.shape[0])
      row=dict(timing,observations=observations,classification_indices=indices)
+     if sink:row['motion_input']=(timing,boxes,metrics)
      if alerts:
       row['alert_crops']=encoded
       # Classification is asynchronous: preserve this exact frame before the decoder reuses its shared buffer.

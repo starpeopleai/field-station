@@ -20,14 +20,21 @@ class SpoolEvents:
             self.run=generation
             path=folder/'open-event.json'
             self.event=json.loads(path.read_text()) if path.exists() else None
-        pts=timing['pts_seconds'];candidate=bool(boxes or metrics.get('global_change'))
+        pts=timing['pts_seconds']
         if self.event and pts>=self.event['end_pts']:self.finish(reason='post_roll_complete')
         elif self.event and pts-self.event['start_pts']>=50:self.finish(reason='window_limit')
+        anomalous_only = 'anomalous_trigger_boxes' in metrics
+        # Finish an older open window under the rules that originally triggered it.
+        if anomalous_only and (self.event is None or self.event.get('anomalous_only')):
+            boxes = metrics['anomalous_trigger_boxes']
+            metrics = dict(metrics, global_change=False)
+        candidate=bool(boxes or metrics.get('global_change'))
         if self.event and candidate and timing['sequence']<=self.event.get('last_sequence',-1):candidate=False
         if candidate:
             if self.event is None:
                 sid=datetime.fromtimestamp(timing['received_epoch'],timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+hashlib.sha256(f'{generation}:{timing["sequence"]}'.encode()).hexdigest()[:6]
                 self.event=dict(session_id=sid,generation=generation,first_sequence=timing['sequence'],onset_pts=pts,start_pts=max(0,pts-10),end_pts=pts+10,created=time.time(),frame_epoch=timing['received_epoch'],model_id=model_id,state='open',kind='provisional_motion')
+                if anomalous_only:self.event['anomalous_only']=True
             self.event.update(last_sequence=timing['sequence'],last_seen_pts=pts,end_pts=min(pts+10,self.event['start_pts']+60))
             journal=folder/'candidates'/ (self.event['session_id']+'.jsonl');journal.parent.mkdir(exist_ok=True)
             with journal.open('a') as log:log.write(json.dumps(dict(sequence=timing['sequence'],pts_seconds=pts,frame_epoch=timing['received_epoch'],boxes=boxes,global_change=metrics.get('global_change',False)))+'\n')
