@@ -16,6 +16,14 @@ class ManualArchiveTests(unittest.TestCase):
   station=SimpleNamespace(lock=threading.RLock(),exiting=threading.Event(),youtube=SimpleNamespace(busy=lambda sid:False))
   self.api=FakeAPI();self.a=InternetArchive(station,self.root/'app',self.data,lambda:dict(available=True),api=self.api,start=False)
   self.a.config['manual_uploads_enabled']=True;self.a.discover();self.job=self.a.job_cache[SID]
+ def test_manual_session_metadata_omits_camera_angles(self):
+  self.m.update(camera_pointing={'azimuth_deg':1,'elevation_deg':2},camera_elevation_deg=2,camera_azimuth_deg=1)
+  self.job['manual_plan_version']=0
+  self.a.complete_session_plan(self.job,self.m)
+  entry=next(e for e in self.job['files'] if e['name']=='session.json')
+  metadata=load(self.a.private/entry['private_source'])
+  self.assertFalse({'camera_pointing','camera_elevation_deg','camera_azimuth_deg'} & metadata.keys())
+  self.assertEqual(metadata['capture_origin'],'manual')
  def test_manual_recording_uploads_without_invented_anomalous_review(self):
   self.assertTrue(self.job['manual_scope']);self.assertTrue(self.a.current_review(self.job))
   self.assertNotIn('anomalous',self.job['custom_tags']);self.assertIn('manual-recording',self.job['custom_tags'])

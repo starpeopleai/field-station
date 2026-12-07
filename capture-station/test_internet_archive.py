@@ -68,6 +68,35 @@ class ArchiveTests(TestCase):
         remote['metadata']['subject'].append('meteor')
         with patch.object(self.api,'metadata',return_value=remote):self.a.sync_tags()
         self.assertEqual(load(root/('status-'+SID+'.json'))['state'],'synced')
+    def test_new_and_rebuilt_packages_omit_station_pointing(self):
+        from youtube_api import private_save
+        pose=dict(azimuth_deg=180,elevation_deg=32)
+        self.m.update(camera_pointing=pose,camera_azimuth_deg=180,camera_elevation_deg=32,
+                      observation=dict(camera_pointing=pose,aircraft=dict(track_deg=180,elevation_deg=32)))
+        save(self.folder/'manifest.json',self.m)
+        save(self.folder/'camera-pointing.json',pose)
+        self.a.job_cache.clear();self.a.discover()
+        job=self.a.job_cache[SID]
+        for name in ('manifest.json','session.json'):
+            e=next(f for f in job['files'] if f['name']==name)
+            snap=load(self.a.private/e['private_source'])
+            data=snap.get('session',snap)
+            self.assertNotIn('camera_pointing',json.dumps(data))
+            self.assertFalse({'camera_azimuth_deg','camera_elevation_deg'} & data.keys())
+            self.assertEqual(data['observation']['aircraft'],dict(track_deg=180,elevation_deg=32))
+            # Rebuild a pre-policy frozen snapshot, preserving its original for retries.
+            data['camera_pointing']=pose
+            path=self.a.private/e['private_source'];private_save(path,snap);e.update(hashes(path))
+        job['files'].append(dict(name='camera-pointing.json',**hashes(self.folder/'camera-pointing.json')))
+        self.assertTrue(self.a.complete_session_plan(job,self.m))
+        for e in job['files']:
+            self.assertNotEqual(e['name'],'camera-pointing.json')
+            if e['name'] in ('session.json','manifest.json','archive-index.json'):
+                path=self.a.private/e['private_source']
+                self.assertEqual(e['sha256'],hashes(path)['sha256'])
+                self.assertNotIn('camera_pointing',path.read_text());self.assertNotIn('camera-pointing.json',path.read_text())
+        self.assertEqual(load(self.folder/'manifest.json')['camera_pointing'],pose)
+
     def test_ce5_tag_uses_recording_time_not_upload_time(self):
         from ce5_history import begin,observed
         root=self.data.parent;identity=begin(root,'ce5.mp3',110);observed(root,identity,130)

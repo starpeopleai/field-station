@@ -1,7 +1,7 @@
 """Public Internet Archive uploads with durable multipart state and verified cleanup."""
 import base64
 import sys
-from archive_policy import eligible
+from archive_policy import eligible,packaged_metadata
 import hashlib
 import json
 import os
@@ -183,7 +183,7 @@ class InternetArchive:
     def complete_session_plan(self,job,manifest):
         sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'uap-lab'))
         from station_location import location_at
-        manifest=dict(manifest,observation_location=location_at(self.data.parent,manifest.get('started_epoch',0)),location_scope='session_start')
+        manifest=dict(packaged_metadata(manifest),observation_location=location_at(self.data.parent,manifest.get('started_epoch',0)),location_scope='session_start')
         """Archive the finalized session record, excluding raw/scratch video."""
         from air_traffic_archive import bundle as traffic_bundle
         traffic_path=traffic_bundle(self.data.parent,self.folder(job['id']),manifest)
@@ -218,19 +218,31 @@ class InternetArchive:
                     if not tags_path.exists():save(tags_path,dict(tags=[],revision=secrets.token_hex(16),saved_epoch=time.time()))
         priority=max(decision.get('reviewed_epoch',0),load(self.folder(job['id'])/'review-trim.json',{}).get('saved_epoch',0),recovery.get('approved_epoch',0) if recovery.get('operator_approved') is True else 0)
         priority_changed=job.get('manual_priority_epoch')!=priority;job['manual_priority_epoch']=priority
-        if job.get('plan_version')==5 and job.get('review_revision')==decision.get('review_revision') and not recovery_changed and not traffic_changed:return priority_changed
+        pointing_file=any(Path(entry['name']).name=='camera-pointing.json' for entry in job['files'])
+        if job.get('plan_version')==5 and job.get('review_revision')==decision.get('review_revision') and not recovery_changed and not traffic_changed and not pointing_file:return priority_changed
         folder=self.folder(job['id']);old_files=list(job['files']);old_length=len(old_files);known={e['name'] for e in job['files']}
         changed=[]
         # Preview samples are not reviewed evidence. Only publish indexed pairs.
-        job['files']=[e for e in job['files'] if not e['name'].startswith('frames/')]
+        job['files']=[e for e in job['files'] if not e['name'].startswith('frames/') and Path(e['name']).name!='camera-pointing.json']
         removed=len(job['files'])!=old_length
         known={e['name'] for e in job['files']}
         for i,entry in enumerate(job['files']):
+            if entry['name'] in ('session.json','manifest.json') and entry.get('private_source')==job['id']+'-'+entry['name']:
+                snapshot=self.private/entry['private_source']
+                frozen=load(snapshot,{})
+                clean=packaged_metadata(frozen)
+                if clean!=frozen:
+                    if snapshot.is_symlink() or hashes(snapshot)!={k:entry[k] for k in ('bytes','md5','sha256')}:
+                        raise ValueError('Frozen session metadata changed before repackaging')
+                    public=self.private/(job['id']+'-public-'+entry['name'])
+                    private_save(public,clean)
+                    job['files'][i]=dict(name=entry['name'],private_source=public.name,**hashes(public))
+                    changed.append(i)
             if entry['name'] in ('air-traffic.json','weather.json','archive-decision.json','review-annotations.json','review-trim.json','video-trim.json','video.mp4','video-annotated.mp4','video-trimmed.mp4'):
                 updated=dict(name=entry['name'],**hashes(folder/entry['name']))
                 if updated!=entry:job['files'][i]=updated;changed.append(i)
         for path in sorted(folder.iterdir()):
-            if path.name=='manifest.json' or path.name in known or path.suffix.lower() not in ('.json','.jsonl','.log','.txt','.jpg','.jpeg','.png','.wav'):continue
+            if path.name in ('manifest.json','camera-pointing.json') or path.name in known or path.suffix.lower() not in ('.json','.jsonl','.log','.txt','.jpg','.jpeg','.png','.wav'):continue
             if path.is_symlink():raise ValueError('Unsafe session evidence link')
             if not path.is_file():continue
             job['files'].append(dict(name=path.name,**hashes(path)))
@@ -268,7 +280,7 @@ class InternetArchive:
                 evidence.append(path)
         for path in sorted(set(evidence)):
             name=path.relative_to(folder).as_posix()
-            if name in known:continue
+            if name in known or path.name=='camera-pointing.json':continue
             if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(folder.resolve()):raise ValueError('Unsafe archive evidence path')
             job['files'].append(dict(name=name,**hashes(path)));known.add(name)
         # Freeze the session manifest so upload receipts cannot change it mid-transfer.
@@ -370,7 +382,7 @@ class InternetArchive:
             job=dict(id=sid,state='queued',identifier=identifier,url='https://archive.org/details/'+identifier,
                 video_url='https://archive.org/download/'+identifier+'/video.mp4',files=files,
                 file_index=0,parts=[],uploaded_bytes=0,attempts=0,next_attempt=0,last_step=0,frame_count=m['video_playback'].get('frame_count'))
-            snapshot=self.private/(sid+'-session.json');private_save(snapshot,dict(session=m,archive_url=job['url'],schema=1))
+            snapshot=self.private/(sid+'-session.json');private_save(snapshot,dict(session=packaged_metadata(m),archive_url=job['url'],schema=1))
             job['files'].append(dict(name='session.json',private_source=snapshot.name,**hashes(snapshot)))
             if video.is_symlink():raise ValueError('Unsafe upload video')
             job['files'].append(dict(name='video.mp4',**hashes(video)))
