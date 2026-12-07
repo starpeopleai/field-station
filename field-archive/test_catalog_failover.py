@@ -15,6 +15,7 @@ from catalog_cutover import pause_allowed, restore
 from catalog_failover import Controller, attach, latest, route_radio_storage
 from capacity_retention import save
 from catalog_replica import schedule_root_reconciliation
+from catalog_mount_guard import move_mount, RESERVE_METHOD
 
 
 class RecoveryTests(unittest.TestCase):
@@ -57,6 +58,40 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(schedule_root_reconciliation(db))
             self.assertIsNotNone(db.execute("SELECT value FROM meta WHERE key='rescan'").fetchone())
             self.assertEqual(db.execute("SELECT path,seq FROM changes").fetchall(), [("sessions/a",11)])
+
+    @patch("catalog_mount_guard.ctypes.CDLL")
+    @patch("catalog_mount_guard.volume")
+    def test_mount_move_rechecks_same_device_by_uuid(self, volume, libc):
+        dest = self.home / "bound"
+        info = dict(VolumeUUID="primary", DeviceIdentifier="disk7s1", MountPoint=str(self.primary))
+        volume.side_effect = [info, dict(info, MountPoint=str(dest), DeviceIdentifier="disk9s1")]
+        libc.return_value.renamex_np.return_value = 0
+        with self.assertRaisesRegex(OSError, "verify moved mount"):
+            move_mount(self.primary, dest, "primary")
+        self.assertEqual([call.args for call in volume.call_args_list], [("primary",), ("primary",)])
+
+    @patch("catalog_mount_guard.ctypes.CDLL")
+    @patch("catalog_mount_guard.volume", return_value={"VolumeUUID": "different"})
+    def test_mismatched_source_never_moves_mount(self, volume, libc):
+        with self.assertRaisesRegex(OSError, "identity"):
+            move_mount(self.primary, self.home / "bound", "primary")
+        libc.assert_not_called()
+
+    @patch("catalog_failover.attach")
+    @patch("catalog_failover.quiesce")
+    @patch("catalog_failover.reserved", return_value=False)
+    def test_promotion_waits_for_reservation_before_detaching_replica(self, _reserved, quiesce, attach):
+        self.cfg["mount_strategy"] = RESERVE_METHOD
+        active = self.home / "promoting"
+        save(active, dict(jobs={}, epoch=time.time(), checkpoint={}))
+        with patch("catalog_failover.mounted", side_effect=lambda path, uid: uid == "buffer"):
+            controller = Controller(self.cfg, fence=lambda _: True)
+            self.assertEqual(controller.complete(active, self.home / "promoted"), "waiting_for_path_reservation")
+            self.assertTrue((self.home / "reserve-request").is_file())
+            controller.complete(active, self.home / "promoted")
+        quiesce.assert_called_once()
+        attach.assert_not_called()
+        self.assertFalse((self.home / "promoted").exists())
 
     @unittest.skipUnless(sys.platform == "darwin", "APFS snapshot")
     @patch("catalog_copy.mounted", return_value=True)

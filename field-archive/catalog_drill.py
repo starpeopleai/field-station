@@ -19,7 +19,7 @@ from catalog_copy import disk, mounted
 from catalog_failover import Controller
 from catalog_replica import run
 from catalog_mount_guard import move_mount
-from catalog_failover import jobs, launch, quiesce
+from catalog_failover import jobs, launch, quiesce, install_standby_gate
 from rehome_partial_session import rehome
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -258,6 +258,21 @@ def drill(production):
         command("hdiutil", "detach", str(root))
         assert Controller(cfg, fence=lambda _: True, lock=fence).tick() == "standby_active"
         assert mounted(root, standby_uuid) and session_catalog.lookup(root, "after") == [dest.parent]
+        # Exercise the actual persisted launch arguments against each disposable UUID.
+        save(work / "config.json", cfg)
+        gate_job = work / "gate-test.plist"
+        gate_output = work / "gate-result"
+        gate_job.write_bytes(plistlib.dumps(dict(Label=job_label, ProgramArguments=[
+            sys.executable, "-c", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(gate_output)])))
+        install_standby_gate(cfg, job_label, gate_job)
+        gate_args = plistlib.loads(gate_job.read_bytes())["ProgramArguments"]
+        save(work / "config.json", dict(cfg, standby_uuid=primary_uuid))
+        if subprocess.run(gate_args, capture_output=True).returncode == 0 or gate_output.exists():
+            raise OSError("Launch gate accepted the wrong disk")
+        save(work / "config.json", cfg)
+        command(*gate_args)
+        if not gate_output.is_file():
+            raise OSError("Verified standby writer failed to start")
         assert (
             storage_pool.options(root / "capture-spool", dict(allow_primary_capture=False, volumes=[])) == []
         )
@@ -282,6 +297,7 @@ def drill(production):
                 "conflicting partial export held",
                 "stale primary reconnected",
                 "sticky restart",
+                "standby launch gate",
             ],
         )
     shutil.rmtree(work)
