@@ -103,7 +103,9 @@ def run(config,output,stop,start_segment=None,stop_segment=None):
    sink.submit(timing,boxes,metrics,state['generation'],health,state)
   if sustained:sustained.update(state['generation'],row,state['model'])
   crops=row.pop('alert_crops',[])
-  if alerts:alerts.submit(state['generation'],row,indices,crops,anomalous_only=anomalous_only)
+  if alerts:
+   capture_row=dict(row,retain_anomalous_only=True) if anomalous_only else row
+   alerts.submit(state['generation'],capture_row,indices,crops)
   row.pop('alert_frame',None);row.pop('alert_color_source',None)
   if preview is not None and row.get('preview_bgr') is not None:preview.submit(row.pop('preview_bgr'),row['observations'],row,state['generation'],state['model'])
   store.add(state['generation'],row,state['model']);state['frames']+=1;state['proposals']+=len(row['observations']);state['frames_with_proposals']=state.get('frames_with_proposals',0)+bool(row['observations']);state['appearance_inferences']=state.get('appearance_inferences',0)+len(results);state['below_minimum_size']=state.get('below_minimum_size',0)+len(row['observations'])-len(results);run_frames+=1

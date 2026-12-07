@@ -93,7 +93,7 @@ class AlertOutbox:
  def persist(self,force=False):
   if force or time.monotonic()-self.saved_at>=1:
    atomic(self.root/'producer-state.json',dict(schema=2,groups=self.groups,watermark=self.watermark));self.saved_at=time.monotonic()
- def submit(self,generation,row,indices,crops,*,anomalous_only=False):
+ def submit(self,generation,row,indices,crops):
   if len(indices)!=len(crops):raise ValueError('Alert crops do not match classified observations')
   if row['received_epoch']<self.not_before:return 0
   if self.watermark.get('generation')==generation and row['sequence']<=self.watermark.get('sequence',-1):return 0
@@ -116,7 +116,7 @@ class AlertOutbox:
       try:satellite_evidence.save(self.root.parent.parent/'uap-lab',event_key,dict(prediction,suggested=True,motion=evidence))
       except (OSError,sqlite3.Error) as exc:print('Satellite motion evidence unavailable:',exc,flush=True)
      self.satellite_checks.pop(identity,None)
-   if anomalous_only and obs['suggested_label']=='not_anomalous':continue
+   if row.get('retain_anomalous_only') is True and obs['suggested_label']=='not_anomalous':continue
    x,y,w,h=obs['box'];cx=x+w/2;cy=y+h/2
    choices=[(math.hypot(cx-g['cx'],cy-g['cy']),j,g) for j,g in enumerate(self.groups) if j not in used and g.get('classification','anomalous')==obs['suggested_label']]
    choice=min(choices,key=lambda t:t[0]) if choices else None

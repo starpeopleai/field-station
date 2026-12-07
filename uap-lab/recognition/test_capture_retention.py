@@ -62,9 +62,8 @@ class CaptureRetentionTests(unittest.TestCase):
                                  scores={'anomalous': .9 if label=='anomalous' else .1},
                                  proposed_track_id=i) for i, label in enumerate(labels)]
             row = dict(received_epoch=epoch, sequence=seq, pts_seconds=seq*11,
-                       observations=observations, alert_frame=frame)
-            return outbox.submit('run-test', row, list(range(len(labels))), [b'']*len(labels),
-                                 anomalous_only=history.enabled_at(epoch))
+                       observations=observations, alert_frame=frame, retain_anomalous_only=history.enabled_at(epoch))
+            return outbox.submit('run-test', row, list(range(len(labels))), [b'']*len(labels))
         with patch('air_traffic.attach'), patch('review_color.request'), \
                 patch('recognition.satellite_model.appearance', return_value={'appearance_match':False}):
             self.assertEqual(submit(1, 99, ['not_anomalous']), 1)
