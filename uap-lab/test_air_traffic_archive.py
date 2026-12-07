@@ -20,6 +20,13 @@ class PublicTrafficTests(unittest.TestCase):
   a.store(self.root,self.snapshot(),namespace='public-');key='a'*32;folder=self.root/'notifications/outbox'/key;folder.mkdir(parents=True)
   p.attach_public(self.root,folder,{'id':key,'detected_epoch':self.now});(a.base(self.root)/'public-history.sqlite').unlink()
   a.atomic(self.folder/'review-annotations.json',{'annotations':[{'event_id':key}]});v=json.loads(p.bundle(self.root,self.folder,self.manifest).read_text());self.assertEqual(len(v['samples']),1);self.assertEqual(v['detections'][0]['status'],'available')
+ def test_detection_attaches_aircraft_without_manual_camera_pointing(self):
+  a.atomic(a.base(self.root)/'settings.json',dict(updated_epoch=self.now-30,camera_azimuth_deg=0,camera_elevation_deg=-5))
+  a.store(self.root,self.snapshot(),namespace='public-')
+  a.attach(self.root,self.folder,dict(id='a'*32,detected_epoch=self.now))
+  self.assertFalse((self.folder/'camera-pointing.json').exists())
+  side=json.loads((self.folder/'air-traffic-public.json').read_text())
+  self.assertEqual(side['samples'][0]['aircraft'][0]['track_deg'],90)
  def test_gaps_explicit(self):
   v=json.loads(p.bundle(self.root,self.folder,self.manifest).read_text());self.assertEqual(v['coverage_gaps'],[{'start_epoch':self.now,'end_epoch':self.now+60}])
  def test_restart_obeys_public_request_budget(self):

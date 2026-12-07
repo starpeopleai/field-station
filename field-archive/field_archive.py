@@ -26,7 +26,7 @@ def inventory(job):
 
 def source(job,entry):
  if entry.get('private_source'):
-  if entry['private_source'] not in (job['id']+'-session.json',job['id']+'-manifest.json',job['id']+'-archive-index.json'):raise ValueError('Private configuration is never archive evidence')
+  if entry['private_source'] not in (job['id']+'-session.json',job['id']+'-manifest.json',job['id']+'-public-session.json',job['id']+'-public-manifest.json',job['id']+'-archive-index.json'):raise ValueError('Private configuration is never archive evidence')
   root=PRIVATE;path=root/entry['private_source']
  else:root=SESSIONS/job['id'];path=root/entry['name']
  if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root.resolve()):raise ValueError('Unsafe or missing evidence source')
