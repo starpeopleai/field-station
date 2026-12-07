@@ -9,17 +9,25 @@ import plistlib
 import re
 import signal
 import subprocess
+import sys
 import time
 
 from capacity_retention import save
 from catalog_copy import disk, mounted
-from catalog_mount_guard import SYSTEM, BINDING, PHYSICAL_NAME
+from catalog_mount_guard import SYSTEM, BINDING, PHYSICAL_NAME, RESERVE_METHOD, reserved, reserve_path
 
 
 def installed_fence(cfg):
     try:
         binding = plistlib.loads(BINDING.read_bytes())
-        witness = json.loads((Path(cfg["state_dir"]) / "binding-verified.json").read_bytes())
+        state = Path(cfg["state_dir"])
+        if cfg.get("mount_strategy") == RESERVE_METHOD:
+            witness = json.loads((state / "reservation-verified.json").read_bytes())
+            method_ok = (binding.get("mount_method") == RESERVE_METHOD
+                         and witness.get("method") == RESERVE_METHOD and witness.get("standby_uuid") == cfg["standby_uuid"])
+        else:
+            witness = json.loads((state / "binding-verified.json").read_bytes())
+            method_ok = binding.get("mount_method") != RESERVE_METHOD and witness["physical_name"] == PHYSICAL_NAME
         return (
             BINDING.stat().st_uid == 0
             and binding["primary_uuid"] == cfg["primary_uuid"]
@@ -27,7 +35,7 @@ def installed_fence(cfg):
             and binding["state_dir"] == cfg["state_dir"]
             and binding["physical_name"] == PHYSICAL_NAME
             and witness["primary_uuid"] == cfg["primary_uuid"]
-            and witness["physical_name"] == PHYSICAL_NAME
+            and method_ok
             and (SYSTEM / "mount.lock").stat().st_uid == 0
             and subprocess.run(
                 ["launchctl", "print", "system/app.starpeople.catalog-primary-mount"],
@@ -57,7 +65,10 @@ def attach(cfg, stage):
         if (dest / ".catalog-standby-id").read_text() != cfg["standby_uuid"]:
             raise OSError("Wrong standby identity")
         return
-    if dest.is_mount() or dest.is_symlink() or (dest.exists() and any(dest.iterdir())):
+    reservation = not stage and cfg.get("mount_strategy") == RESERVE_METHOD
+    if reservation and not reserved(dest, cfg["primary_uuid"]):
+        raise OSError("Permanent standby reservation unavailable")
+    if dest.is_mount() or dest.is_symlink() or (not reservation and dest.exists() and any(dest.iterdir())):
         raise OSError("Catalog mount point is occupied")
     known = disk(cfg["standby_uuid"])
     if known.get("MountPoint"):
@@ -205,9 +216,46 @@ def resume(cfg, plan):
         item = plan.get(name)
         if not item or not item["loaded"]:
             continue
+        if cfg.get("mount_strategy") == RESERVE_METHOD:
+            install_standby_gate(cfg, name, Path(item["path"]))
         if launch("enable", domain + "/" + name).returncode:
             raise OSError("Could not enable " + name)
         bootstrap(domain, name, item["path"])
+
+
+def install_standby_gate(cfg, name, path):
+    """Persist the disk check in the login job before enabling it after promotion."""
+    state = Path(cfg["state_dir"])
+    job = plistlib.loads(path.read_bytes())
+    gate = [sys.executable, str(Path(__file__).resolve()), "--standby-job", str(state / "config.json"), "--"]
+    if job["Label"] != name:
+        raise ValueError("Unexpected launch agent identity")
+    if job["ProgramArguments"][:len(gate)] == gate:
+        return
+    logs = state / "standby-jobs"
+    logs.mkdir(exist_ok=True)
+    backup = logs / (name + ".original.plist")
+    if not backup.exists():
+        pending = backup.with_suffix(".new")
+        pending.write_bytes(path.read_bytes())
+        pending.replace(backup)
+    if "Program" in job:
+        raise ValueError("Unsupported explicit launch agent executable")
+    job["ProgramArguments"] = [*gate, *job["ProgramArguments"]]
+    temp = path.with_suffix(".standby-new")
+    temp.write_bytes(plistlib.dumps(job))
+    temp.replace(path)
+
+
+def standby_job(config, args):
+    cfg = json.loads(config.read_bytes())
+    root = Path(cfg["primary"])
+    if (not (Path(cfg["state_dir"]) / "promoted").is_file()
+            or not mounted(root, cfg["standby_uuid"])
+            or (root / ".catalog-standby-id").read_text() != cfg["standby_uuid"]
+            or not mounted(Path(cfg["buffer"]), cfg["buffer_uuid"])):
+        raise SystemExit("Waiting for verified standby and buffer")
+    os.execv(args[0], args)
 
 
 def latest(cfg, at):
@@ -266,6 +314,8 @@ class Controller:
                 witness.unlink()
             if not self.fence(cfg):
                 return self.report("replicating_without_mount_fence")
+            if cfg.get("mount_strategy") == RESERVE_METHOD and not reserved(reserve_path(cfg["primary_uuid"]),cfg["primary_uuid"]):
+                return self.report("reservation_unavailable")
             if not (self.state / "ready.json").is_file():
                 return self.report("seeding")
             try:
@@ -311,7 +361,15 @@ class Controller:
             return self.report("buffer_unavailable")
         record = json.loads((promoted if promoted.exists() else promoting).read_bytes())
         if promoting.exists():
-            quiesce(record["jobs"])
+            if cfg.get("mount_strategy") == RESERVE_METHOD:
+                request = self.state / "reserve-request"
+                if not request.exists():
+                    quiesce(record["jobs"])
+                    save(request, dict(epoch=time.time(), uuid=cfg["primary_uuid"]))
+                if not mounted(primary, cfg["standby_uuid"]) and not reserved(primary,cfg["primary_uuid"]):
+                    return self.report("waiting_for_path_reservation")
+            else:
+                quiesce(record["jobs"])
         if mounted(stage, cfg["standby_uuid"]):
             # No live filesystem is detached. Only our positively identified staged image.
             subprocess.run(["/usr/bin/hdiutil", "detach", str(stage)], check=True, timeout=60)
@@ -334,6 +392,8 @@ class Controller:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--standby-job"] and len(sys.argv) >= 5 and sys.argv[3] == "--":
+        standby_job(Path(sys.argv[2]), sys.argv[4:])
     p = argparse.ArgumentParser()
     p.add_argument("--config", type=Path, required=True)
     cfg = json.loads(p.parse_args().config.read_bytes())

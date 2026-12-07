@@ -18,7 +18,7 @@ import uuid
 from capacity_retention import save
 from catalog_copy import disk, mounted
 from catalog_failover import bootstrap, installed_fence, jobs, latest, launch, quiesce
-from catalog_mount_guard import BINDING, PHYSICAL_NAME, SYSTEM
+from catalog_mount_guard import BINDING, MOUNT_METHOD, PHYSICAL_NAME, SYSTEM
 
 
 def restore_jobs(plan):
@@ -141,12 +141,18 @@ def cutover(cfg):
             or binding
             != dict(
                 primary_uuid=identity, primary=str(root), physical_name=PHYSICAL_NAME, state_dir=str(state),
-                mount_method="move-mounted-apfs",
+                mount_method=MOUNT_METHOD,
             )
         ):
             raise ValueError("Installed root mount binding does not match")
         if launch("print", "system/app.starpeople.catalog-primary-mount").returncode:
             raise ValueError("Mount supervisor offline")
+        observation = SYSTEM / "primary-observed.plist"
+        receipt = plistlib.loads(observation.read_bytes())
+        if (observation.stat().st_uid != 0 or receipt.get("uuid") != identity
+                or receipt.get("primary") != str(root)
+                or not receipt.get("device") or receipt["device"] != disk(identity).get("DeviceIdentifier")):
+            raise ValueError("Supervisor has not verified this physical SSD at its service path")
         drill = json.loads((state / "drill.json").read_bytes())
         if (drill["result"], drill["primary_uuid"], drill["standby_uuid"]) != (
             "passed",
@@ -208,10 +214,16 @@ def cutover(cfg):
             info = disk(identity)
             if info.get("VolumeUUID") != identity or info.get("VolumeName") != PHYSICAL_NAME:
                 raise ValueError("Unexpected disk after rename")
+            bind_started = time.time()
             (state / "maintenance").unlink()
             # The supervisor moves the mounted SSD in place, preserving its APFS encryption key.
             deadline = time.monotonic() + 80
             while not original(cfg) and time.monotonic() < deadline:
+                error_path = SYSTEM / "mount-error.plist"
+                if error_path.exists():
+                    failure = plistlib.loads(error_path.read_bytes())
+                    if failure.get("uuid") == identity and failure.get("epoch", 0) >= bind_started:
+                        raise OSError("Mount supervisor: " + failure["error"])
                 time.sleep(1)
             if not original(cfg) or disk(root).get("VolumeName") != PHYSICAL_NAME:
                 raise OSError("UUID rebind failed")
