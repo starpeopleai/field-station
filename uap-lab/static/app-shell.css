@@ -108,9 +108,9 @@ body.live-mode .station-header:has(#systemTemperature) :is(#systemTemperature,#i
 #stationSettings [hidden]{display:none!important}
 
 /* Camera-only display preference on private station pages. */
-body.live-mode.hide-camera-chrome .station-header,
-body.live-mode.hide-camera-chrome #stationNotifications,
-body.live-mode.hide-camera-chrome #liveViewer > :not(#liveStage):not(#noSignalCard) {
+body.live-mode.hide-camera-chrome:not(.compact-camera) .station-header,
+body.live-mode.hide-camera-chrome:not(.compact-camera) #stationNotifications,
+body.live-mode.hide-camera-chrome:not(.compact-camera) #liveViewer > :not(#liveStage):not(#noSignalCard) {
   display: none !important;
 }
 
@@ -131,3 +131,59 @@ button.station-action-pending::after {
 #stationWeather[data-off-camera] > svg,
 #stationWeather[data-off-camera] .camera-weather-readings,
 #stationWeather[data-off-camera] .camera-weather-readings + [aria-hidden="true"] { display:none!important }
+
+/* Compact camera view. The same input controls the manual session at every size. */
+body.live-mode.compact-camera {
+  --camera-top: max(12px, env(safe-area-inset-top));
+  --camera-left: max(14px, env(safe-area-inset-left));
+  padding: 0 !important;
+}
+.live-mode.compact-camera #liveScreen { inset: 0; height: 100dvh; }
+.live-mode.compact-camera #liveStage { max-height: none; }
+.live-mode.compact-camera .station-header.app-controls {
+  height: 0; min-height: 0; padding: 0; border: 0;
+  background: transparent !important; pointer-events: none !important;
+}
+.live-mode.compact-camera .station-header > :not(#menuToggle, #mainNav),
+.live-mode.compact-camera #liveViewer > :not(#liveStage, #noSignalCard, #liveStatus, .session-control),
+.live-mode.compact-camera #liveBoxes,
+.live-mode.compact-camera #stationNotifications > :not(.error) { display: none !important; }
+.live-mode.compact-camera .station-header #menuToggle {
+  position: fixed !important; top: var(--camera-top) !important; left: var(--camera-left) !important;
+  width: 44px; height: 44px; margin: 0; padding: 10px; border-radius: 50%;
+  color: white !important; background: rgb(12 16 18 / 72%); pointer-events: auto !important;
+}
+.live-mode.compact-camera .station-header #mainNav {
+  position: fixed; left: var(--camera-left); top: calc(var(--camera-top) + 50px);
+  max-height: calc(100dvh - var(--camera-top) - 60px); overflow: auto; pointer-events: auto;
+}
+.live-mode.compact-camera #liveViewer #liveStatus {
+  position: absolute; top: calc(var(--camera-top) + 22px) !important; left: 50% !important;
+  transform: translate(-50%, -50%) !important; visibility: visible;
+  width: max-content; max-width: calc(100% - 128px); margin: 0;
+  color: #fff; background: rgb(12 16 18 / 76%); pointer-events: none;
+}
+.live-mode.compact-camera #liveViewer > .session-control {
+  position: absolute; left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
+  transform: translateX(-50%); display: grid; place-items: center;
+  width: auto; max-width: none; margin: 0; padding: 0; gap: 0;
+  border: 0; background: none; opacity: 1; pointer-events: auto;
+}
+.live-mode.compact-camera .session-control :is(#sessionLabel, #sessionStatus) {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  white-space: nowrap; padding: 0; margin: 0;
+}
+.live-mode.compact-camera .session-control #sessionToggle {
+  appearance: none; -webkit-appearance: none; position: relative; box-sizing: border-box;
+  width: 68px; height: 68px; padding: 0; margin: 0;
+  border: 3px solid white; border-radius: 50%; background: rgb(12 16 18 / 78%);
+  box-shadow: 0 2px 8px #0007; cursor: pointer; touch-action: manipulation;
+}
+.live-mode.compact-camera #sessionToggle::after {
+  content: ''; position: absolute; inset: 5px;
+  width: auto; height: auto; border-radius: 50%; background: #ff403e;
+  transform: none; transition: inset .15s, border-radius .15s;
+}
+.live-mode.compact-camera #sessionToggle:checked::after { inset: 17px; border-radius: 5px; }
+.live-mode.compact-camera #sessionToggle:disabled { opacity: .55; cursor: default; }
+.live-mode.compact-camera #sessionToggle:focus-visible { outline: 3px solid white; outline-offset: 4px; }

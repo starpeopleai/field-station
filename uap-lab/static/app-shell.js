@@ -28,6 +28,24 @@
   const main=document.createElement('main');main.className='station-training-page';for(const el of [...document.body.childNodes])if(el!==header&&!(el.nodeType===1&&['SCRIPT','STYLE','LINK'].includes(el.tagName)))main.append(el);document.body.append(main);
  }
 })();
+// Keep the same manual-recording input and its session state across rotation and resize.
+(()=>{
+ const viewer=document.getElementById('liveViewer');
+ if(!viewer)return;
+ const compact=matchMedia('(max-width: 767px), (orientation: landscape) and (pointer: coarse) and (max-height: 540px)');
+ const record=window.FIELD_PUBLIC_READ_ONLY===true ? null : viewer.querySelector('.session-control');
+ const originalSlot=document.createComment('Manual recording controls');
+ record?.before(originalSlot);
+ function layout(){
+  document.body.classList.toggle('compact-camera',compact.matches);
+  if(!record)return;
+  if(compact.matches)viewer.append(record);
+  else if(record.parentNode===viewer)originalSlot.after(record);
+ }
+ layout();
+ compact.addEventListener('change',layout);
+})();
+
 // One notification region for connection, review, and training messages.
 (()=>{
  const region=document.createElement('div');region.id='stationNotifications';region.setAttribute('aria-label','Notifications');document.body.append(region);
@@ -277,7 +295,7 @@
  window.addEventListener('storage',e=>{if(e.key===fadeKey||e.key===null)applyFade(readFade());});
  const camera=document.getElementById('liveViewer');
  if(camera){
-  const canRestore=()=>chromeToggle.checked&&document.body.classList.contains('live-mode')&&!document.querySelector('dialog[open]');
+  const canRestore=()=>chromeToggle.checked&&document.body.classList.contains('live-mode')&&!document.body.classList.contains('compact-camera')&&!document.querySelector('dialog[open]');
   camera.addEventListener('click',e=>{if(canRestore()){e.preventDefault();e.stopImmediatePropagation();setChrome(false);}},{capture:true});
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.repeat&&canRestore()){e.preventDefault();setChrome(false);}});
  }
