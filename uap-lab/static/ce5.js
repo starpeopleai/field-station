@@ -8,3 +8,27 @@
  toggle.onchange=async()=>{if(busy)return;const enabled=toggle.checked;busy=true;toggle.disabled=true;try{render(await api('/api/ce5',{enabled}));}catch(e){toggle.checked=playing;notice(e.message,true);}finally{busy=false;await poll();}};
  void poll();setInterval(poll,3000);
 })();
+
+// Camera-feed shortcut for the same persisted setting used by Settings.
+(()=>{
+ if(window.FIELD_PUBLIC_READ_ONLY===true)return;
+ const row=document.getElementById('liveStreamControl'),toggle=document.getElementById('liveStreamToggle');
+ if(!row||!toggle)return;
+ row.hidden=false;
+ toggle.title='Show the camera on YouTube when on; show the YouTube standby screen when off. Local camera viewing and capture are independent.';
+ let busy=false,polling=false,confirmed=false,revision=0;
+ function render(state){if(typeof state.live_streaming!=='boolean')return;confirmed=state.live_streaming;toggle.checked=confirmed;toggle.disabled=busy;}
+ async function poll(){if(busy||polling||document.hidden)return;polling=true;const version=revision;try{const state=await api('/api/settings',undefined,5000);if(!busy&&version===revision)render(state);}catch{if(!busy)toggle.disabled=true;}finally{polling=false;}}
+ toggle.onchange=async()=>{
+  if(busy)return;const value=toggle.checked;busy=true;revision++;toggle.disabled=true;
+  try{
+   const state=await api('/api/settings',{live_streaming:value});
+   render(state);window.dispatchEvent(new CustomEvent('station-settings-updated',{detail:state}));
+  }catch(error){toggle.checked=confirmed;notice(error.message,true);}
+  finally{busy=false;toggle.disabled=false;void poll();}
+ };
+ window.addEventListener('station-settings-updated',event=>{revision++;if(!busy)render(event.detail);});
+ window.addEventListener('station-reconnected',poll);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)void poll();});
+ void poll();setInterval(poll,5000);
+})();
