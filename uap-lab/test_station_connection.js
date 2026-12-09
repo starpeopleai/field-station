@@ -81,3 +81,13 @@ test('hidden tabs suspend checks and discard stale in-flight results on wake', a
  const wake = b.tick(); assert.equal(calls, 2);
  reply(ready('same')); await wake; assert.equal(b.messages.size, 0);
 });
+
+test('isolated upstream delays do not notify or renew access, sustained delays still notify', async () => {
+ const busy = {ok:true, json:async () => ({available:false, phase:'reconnecting'})};
+ const replies = [ready('same'), busy, ready('same'), busy, busy, ready('same')];
+ const b = browser(async path => { assert.equal(path, '/api/service-status'); return replies.shift(); });
+ b.start(); await settle();
+ for (let i=0; i<3; i++) { await b.tick(); assert.equal(b.messages.size, 0); }
+ await b.tick(); assert.match(b.messages.get('stationConnectionNotice'), /review service/i);
+ await b.tick(); assert.equal(b.messages.size, 0); assert.equal(b.events.length, 0);
+});
