@@ -1,4 +1,47 @@
 'use strict';
+
+// Share in-flight telemetry reads among widgets. Never cache mutations or credentials.
+const stationTelemetry = (() => {
+ const pending = new Map();
+ function read(path) {
+  if (!pending.has(path)) {
+   const timeout = window.FIELD_PUBLIC_READ_ONLY === true ? 45000 : 5000;
+   const request = fetch(path, {cache:'no-store', signal:AbortSignal.timeout(timeout)})
+    .then(response => {
+     if (!response.ok) throw Error('Telemetry unavailable');
+     return response.json();
+    }).finally(() => pending.delete(path));
+   pending.set(path, request);
+  }
+  return pending.get(path);
+ }
+ return {read};
+})();
+window.stationTelemetry = stationTelemetry;
+
+// Schedule the next poll after completion so a slow response cannot queue more work.
+function pollWhileVisible(task, interval, onReconnect = false) {
+ let timer, active = false, wakePending = false;
+ async function run() {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  if (active) { wakePending = true; return; }
+  active = true;
+  try { await task(); }
+  finally {
+   active = false;
+   if (!document.hidden) timer = setTimeout(run, wakePending ? 0 : interval);
+   wakePending = false;
+  }
+ }
+ document.addEventListener('visibilitychange', () => {
+  clearTimeout(timer);
+  if (!document.hidden) void run();
+ });
+ if (onReconnect) window.addEventListener('station-reconnected', run);
+ void run();
+}
+
 (()=>{
  const titles={'/models':'Model tuning','/test-model':'Test model','/metrics':'Metrics','/label-videos':'Review detections','/tracks':'Labeled objects','/labels':'Labeled objects','/events':'Recent events','/training':'Training history','/email-review':'Review detection'};
  const root=location.pathname==='/';const old=document.querySelector('header.app-controls');
@@ -8,8 +51,8 @@
  let favicon=document.querySelector('link[rel=icon]');if(!favicon){favicon=document.createElement('link');favicon.rel='icon';document.head.append(favicon);}favicon.href='/favicon.png?v=exception-1';
  const modelHash=document.createElement('small');modelHash.className='station-model-hash';modelHash.textContent='Checking model…';brand.append(modelHash);let confirmedModelHash='';
  function showModelStatus(hash,state){if(hash)confirmedModelHash=hash;modelHash.textContent=(confirmedModelHash?confirmedModelHash.slice(0,12):'Model')+(state==='live'?'':state==='error'?' · runtime error':' · status delayed');modelHash.title=state==='live'?confirmedModelHash:(confirmedModelHash?'Last confirmed model: '+confirmedModelHash+'. ':'')+(state==='error'?'Recognition reported an error.':'Waiting for a fresh runtime status.');}
- async function refreshModelHash(){if(document.hidden)return;try{const r=await fetch('/api/live/status',{cache:'no-store',signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error();const data=await r.json();showModelStatus(data.active_model_hash||data.last_confirmed_model_hash,data.model_runtime_error?'error':data.active_model_hash?'live':'delayed');}catch{showModelStatus(null,'delayed');}}
- refreshModelHash();setInterval(refreshModelHash,10000);
+ async function refreshModelHash(){if(document.hidden)return;try{const data=await stationTelemetry.read('/api/live/status');showModelStatus(data.active_model_hash||data.last_confirmed_model_hash,data.model_runtime_error?'error':data.active_model_hash?'live':'delayed');}catch{showModelStatus(null,'delayed');}}
+ pollWhileVisible(refreshModelHash,10000);
  const title=document.createElement('span');title.className='station-page-title';title.textContent=titles[location.pathname]||({label:'Review detections',test:'Test model'}[new URLSearchParams(location.search).get('view')]||'Camera feed');
  const nav=document.getElementById('mainNav')||document.createElement('nav');nav.id='mainNav';nav.setAttribute('aria-label','Main navigation');nav.hidden=true;
  if(!root){for(const [name,url]of [['Camera feed','/'],['Review detections','/label-videos'],['Model tuning','/models'],['Metrics','/metrics']]){const a=document.createElement('a');a.href=url;a.textContent=name;if(url===location.pathname||(url==='/tracks'&&location.pathname==='/labels'))a.setAttribute('aria-current','page');nav.append(a);}}
@@ -58,28 +101,61 @@
 })();
 // Preserve the review document, playback and drafts during service recovery.
 (()=>{
- let instance=null,interrupted=false,failures=0;
- function warning(message){window.stationNotifications.set('stationConnectionNotice',message,true);}
- async function poll(){
-  try{
-   const response=await fetch('/api/service-status',{cache:'no-store',priority:'high',signal:AbortSignal.timeout(window.FIELD_PUBLIC_READ_ONLY===true?45000:8000)});
-   if(!response.ok)throw Error('Unavailable');const state=await response.json();
-   if(!state.available){
-    interrupted=true;
-    if(++failures>=2||state.phase==='cleanup')warning(state.phase==='cleanup'?'Backlog cleanup is in progress. Waiting for the station…':'Reconnecting to the station…');
-   }else{
-    if(interrupted||(instance&&instance!==state.instance)){
-     // Retry authorization without replacing the page or losing unsaved work.
-     const r=await fetch('/api/labeled-frames/token',{cache:'no-store',priority:'high',signal:AbortSignal.timeout(window.FIELD_PUBLIC_READ_ONLY===true?45000:8000)});if(!r.ok)throw Error('Not ready');const auth=await r.json();
-     window.dispatchEvent(new CustomEvent('station-reconnected',{detail:{token:auth.token}}));
-     interrupted=false;
-    }
-    instance=state.instance;failures=0;window.stationNotifications.clear('stationConnectionNotice');
+ let instance, failures = 0, renew = false, renewing = false, generation = 0;
+ let visibilityVersion = 0;
+ document.addEventListener('visibilitychange', () => { visibilityVersion++; });
+ const notices = window.stationNotifications;
+ const timeout = window.FIELD_PUBLIC_READ_ONLY === true ? 45000 : 8000;
+ function warning(message) { notices.set('stationConnectionNotice', message, true); }
+ async function restoreAccess() {
+  if (renewing) return;
+  renewing = true;
+  const version = generation;
+  try {
+   let token;
+   if (window.FIELD_PUBLIC_READ_ONLY !== true) {
+    const response = await fetch('/api/labeled-frames/token', {cache:'no-store', signal:AbortSignal.timeout(timeout)});
+    if (!response.ok) throw Error();
+    token = (await response.json()).token;
+    if (!token) throw Error();
    }
-  }catch{interrupted=true;if(++failures>=2)warning('Reconnecting to the station…');}
-  setTimeout(poll,2500);
+   if (version !== generation) return;
+   renew = false;
+   notices.clear('stationReviewAccessNotice');
+   window.dispatchEvent(new CustomEvent('station-reconnected', {detail:{token}}));
+  } catch {
+   if (version === generation) notices.set('stationReviewAccessNotice', 'Renewing review access… Your selections are kept.', true);
+  } finally { renewing = false; }
  }
- poll();
+ async function poll() {
+  const view = visibilityVersion;
+  let response;
+  try {
+   response = await fetch('/api/service-status', {cache:'no-store', priority:'high', signal:AbortSignal.timeout(timeout)});
+  } catch {
+   if (document.hidden || view !== visibilityVersion) return;
+   if (!instance) renew = true;
+   if (++failures === 2) { generation++; renew = true; }
+   if (failures >= 2) warning('Reconnecting to the station…');
+   return;
+  }
+  let state;
+  try { if (response.ok) state = await response.json(); } catch {}
+  if (document.hidden || view !== visibilityVersion) return;
+  failures = 0;
+  if (!state?.available) {
+   renew = true;
+   generation++;
+   notices.clear('stationReviewAccessNotice');
+   warning(state?.phase === 'cleanup' ? 'Backlog cleanup is in progress. Waiting for the station…' : 'Station reachable. Waiting for the review service…');
+   return;
+  }
+  notices.clear('stationConnectionNotice');
+  if (instance && instance !== state.instance) { generation++; renew = true; }
+  instance = state.instance;
+  if (renew) void restoreAccess();
+ }
+ pollWhileVisible(poll, 2500);
 })();
 
 // Manual requests share the scheduled trainer and its model validation gates.
@@ -92,9 +168,9 @@
  const labels={cascade_training:'Training cycle…',cascade_evaluating:'Comparing…',queued:'Queued…',starting:'Starting…',snapshot:'Preparing…',building:'Preparing…',training:'Training…',refining_class_corrections:'Refining…',evaluating:'Validating…',activation_pending:'Retrying deployment…',activating:'Deploying…'};
  const messages={waiting_for_data:'Training could not start because independent training or validation data is missing.',not_promoted:'Training finished. The earlier model was kept because this run did not meet its release checks. Your labels are saved.',validated_no_improvement:'Training finished without a validated improvement. Your labels are saved and the current model remains active.',refining_class_corrections:'Checking class corrections.',queued:'Training queued. The trainer checks for requests every minute.',starting:'Training is starting.',snapshot:'Collecting human-reviewed labels.',building:'Preparing the training dataset.',training:'Training a model with your labels.',evaluating:'Checking the new model before release.',activation_pending:'Model trained. Activation needs attention and will retry automatically.',activating:'Deploying the validated model.',deployed:'The new model is live.',validated_unchanged:'Training validated. The active model already uses these labels.',rejected:'The new model did not pass validation. The current model remains active.',superseded:'Labels changed during training. A fresh run is needed.',error:'Training could not finish. See Model tuning for details.',rolled_back:'The new model was rolled back. The previous model remains active.'};
  function render(state){button.disabled=submitting||state.busy;button.textContent=state.busy?(labels[state.phase]||'Training…'):'Train now';if(watching||(state.busy&&state.phase.startsWith("cascade"))){notice.hidden=false;notice.textContent=(['building','cascade_training','cascade_evaluating','cascade_complete','cascade_partial'].includes(state.phase)&&state.reason?state.reason:messages[state.phase])||(state.busy?'Training is running.':'Training finished. See Model tuning for details.');}}
- async function poll(){try{const r=await fetch('/api/training-control',{cache:'no-store'});if(!r.ok)throw Error();render(await r.json());}catch{button.disabled=true;button.textContent='Train now';button.title='Waiting for the training service';}}
+ async function poll(){try{const r=await fetch('/api/training-control',{cache:'no-store',signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error();render(await r.json());}catch{button.disabled=true;button.textContent='Train now';button.title='Waiting for the training service';}}
  button.onclick=async()=>{if(button.disabled)return;submitting=true;button.disabled=true;button.textContent='Queuing…';watching=true;try{const auth=await fetch('/api/labeled-frames/token',{cache:'no-store'});if(!auth.ok)throw Error();const {token}=await auth.json();const r=await fetch('/api/training-control/start',{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify({ranking_measure:(()=>{try{return localStorage.getItem('model-ranking-measure')||'false_positive_rate'}catch{return 'false_positive_rate'}})()})});if(!r.ok)throw Error();submitting=false;render(await r.json());}catch{submitting=false;notice.hidden=false;notice.textContent='Could not confirm the training request. Checking its status…';await poll();}};
- window.addEventListener('station-reconnected',poll);poll();setInterval(poll,5000);
+ pollWhileVisible(poll,5000,true);
 })();
 
 // Shared operator actions on review, model tuning and metrics pages.
@@ -112,7 +188,7 @@
  }
  async function poll(){const generation=requestGeneration;try{const r=await fetch('/api/backlog',{cache:'no-store',signal:AbortSignal.timeout(8000)});if(r.ok){const state=await r.json();if(generation===requestGeneration&&!submitting)render(state);}}catch{}}
  button.onclick=async()=>{if(button.disabled)return;if(window.fieldReviewHasPending?.()){window.stationNotifications.set('backlogNotice','Finish saving pending reviews before clearing the backlog.',true);return;}requestGeneration++;expectedRequest=null;submitting=true;watching=true;button.disabled=true;button.textContent='Clearing…';window.stationNotifications.set('backlogNotice','Clearing backlog…');try{const a=await fetch('/api/labeled-frames/token',{cache:'no-store'});if(!a.ok)throw Error('Station unavailable');const {token}=await a.json();const r=await fetch('/api/backlog/clear',{method:'POST',headers:{'X-Lab-Token':token,'Content-Type':'application/json'},body:'{}'});if(!r.ok)throw Error('Request failed');const state=await r.json();expectedRequest=state.request_id;submitting=false;render(state);window.dispatchEvent(new Event('review-filter-change'));}catch{ submitting=false;window.stationNotifications.set('backlogNotice','Checking whether the backlog cleanup started…');await poll();}};
- window.addEventListener('station-reconnected',poll);poll();setInterval(poll,3000);
+ pollWhileVisible(poll,3000,true);
 })();
 
 // Capture controls stay private across the operator workspaces.
@@ -129,7 +205,7 @@
   const response=await fetch('/api/live/pause',{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify({paused:!paused}),signal:AbortSignal.timeout(65000)});const result=await response.json();if(!response.ok)throw Error(result.error||'Capture control failed');render(result.paused,result.pending);
   window.stationNotifications.set('capturePauseNotice',result.pending?'Capture change requested. Waiting for the capture worker.':(result.paused?'Capture paused. Live preview stays on.':'Capture resumed.'));
  }catch(e){window.stationNotifications.set('capturePauseNotice',e.message,true);}finally{busy=false;await poll();}};
- poll();setInterval(poll,5000);window.addEventListener('station-reconnected',poll);
+ pollWhileVisible(poll,5000,true);
 })();
 
 // A lightweight arrival hint; never fetch the object library just to show a dot.
@@ -151,8 +227,7 @@
  }catch{}finally{busy=false;}}
  window.addEventListener('station-view',e=>{reviewing=e.detail==='label';if(reviewing)acknowledge();else render();void poll();});
  window.addEventListener('storage',e=>{if(e.key===key){try{seen=JSON.parse(e.newValue);}catch{}render();}});
- document.addEventListener('visibilitychange',()=>{if(!document.hidden)void poll();});
- window.addEventListener('station-reconnected',poll);void poll();setInterval(poll,5000);
+ pollWhileVisible(poll,5000,true);
 })();
 
 // Small live preview on the review and model workspaces; one request at a time.
@@ -164,7 +239,7 @@
  const badge=document.createElement('span');badge.className='pip-badge';badge.textContent='Connecting';badge.setAttribute('role','status');pip.append(image,status,badge);document.body.append(pip);
  let busy=false,timer=null,controller=null,currentUrl=null,stopped=false,frameAt=0,session=null,sessionAt=0,signal=null,signalAt=0,stateBusy=false,stateTimer=null;
  function renderBadge(){let text='Connecting',state='connecting';if(signal?.camera_no_signal===true&&Date.now()-signalAt<7000){text='No signal';state='no-signal';}else if(frameAt&&Date.now()-frameAt<5000){if(session?.active?.state==='recording'&&Date.now()-sessionAt<7000&&!session.capture_paused&&!session.recording_paused){text='Recording';state='recording';}else{text='Live';state='live';}}badge.textContent=text;badge.dataset.state=state;}
- async function pollState(){if(stopped||stateBusy||document.hidden)return;stateBusy=true;try{await Promise.allSettled([['/api/live/session',v=>{session=v;sessionAt=Date.now();}],['/api/live/status',v=>{signal=v;signalAt=Date.now();}]].map(async([path,save])=>{const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(5000)});if(r.ok)save(await r.json());}));}finally{stateBusy=false;renderBadge();if(!stopped&&!document.hidden)stateTimer=setTimeout(pollState,3000);}}
+ async function pollState(){if(stopped||stateBusy||document.hidden)return;stateBusy=true;try{await Promise.allSettled([['/api/live/session',v=>{session=v;sessionAt=Date.now();}],['/api/live/status',v=>{signal=v;signalAt=Date.now();}]].map(async([path,save])=>{save(await stationTelemetry.read(path));}));}finally{stateBusy=false;renderBadge();if(!stopped&&!document.hidden)stateTimer=setTimeout(pollState,3000);}}
  async function frame(){
   if(stopped||busy||document.hidden)return;busy=true;let failed=false,nextUrl=null;
   controller=new AbortController();const timeout=setTimeout(()=>controller?.abort(),8000);
@@ -378,7 +453,7 @@
  if(rf){const syncInk=()=>{const ink=rf.style.color||'#fff';if(label.style.color!==ink)label.style.color=ink;};new MutationObserver(syncInk).observe(rf,{attributes:true,attributeFilter:['style']});syncInk();}
  let timer,busy=false;
  async function refresh(){
-  if(busy)return;busy=true;clearTimeout(timer);
+  if(busy||document.hidden)return;busy=true;clearTimeout(timer);
   try{
    const response=await fetch('/api/location',{cache:'no-store',signal:AbortSignal.timeout(5000)});
    if(!response.ok)throw Error();const place=await response.json();
