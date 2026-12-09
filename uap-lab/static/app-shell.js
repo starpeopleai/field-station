@@ -102,8 +102,8 @@ function pollWhileVisible(task, interval, onReconnect = false) {
 // Preserve the review document, playback and drafts during service recovery.
 (()=>{
  let instance, failures = 0, renew = false, renewing = false, generation = 0;
- let visibilityVersion = 0;
- document.addEventListener('visibilitychange', () => { visibilityVersion++; });
+ let delayedChecks = 0, visibilityVersion = 0;
+ document.addEventListener('visibilitychange', () => { visibilityVersion++; delayedChecks = 0; });
  const notices = window.stationNotifications;
  const timeout = window.FIELD_PUBLIC_READ_ONLY === true ? 45000 : 8000;
  function warning(message) { notices.set('stationConnectionNotice', message, true); }
@@ -134,6 +134,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
    response = await fetch('/api/service-status', {cache:'no-store', priority:'high', signal:AbortSignal.timeout(timeout)});
   } catch {
    if (document.hidden || view !== visibilityVersion) return;
+   delayedChecks = 0;
    if (!instance) renew = true;
    if (++failures === 2) { generation++; renew = true; }
    if (failures >= 2) warning('Reconnecting to the station…');
@@ -142,14 +143,21 @@ function pollWhileVisible(task, interval, onReconnect = false) {
   let state;
   try { if (response.ok) state = await response.json(); } catch {}
   if (document.hidden || view !== visibilityVersion) return;
+  const wasDisconnected = failures >= 2;
   failures = 0;
   if (!state?.available) {
-   renew = true;
+   const cleanup = state?.phase === 'cleanup';
+   // A single slow upstream probe is common during an otherwise healthy session.
+   if (!instance || cleanup) renew = true;
    generation++;
    notices.clear('stationReviewAccessNotice');
-   warning(state?.phase === 'cleanup' ? 'Backlog cleanup is in progress. Waiting for the station…' : 'Station reachable. Waiting for the review service…');
+   if (cleanup) warning('Backlog cleanup is in progress. Waiting for the station…');
+   else if (++delayedChecks >= 2 || wasDisconnected) warning('Station reachable. Waiting for the review service…');
+   else notices.clear('stationConnectionNotice');
+   if (cleanup) delayedChecks = 1;
    return;
   }
+  delayedChecks = 0;
   notices.clear('stationConnectionNotice');
   if (instance && instance !== state.instance) { generation++; renew = true; }
   instance = state.instance;
