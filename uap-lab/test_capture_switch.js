@@ -34,6 +34,7 @@ function station(readOnly = false) {
     if (state.fail) return {ok: false, json: async () => ({error: 'Station unavailable'})};
     state.paused = paused;
     state.pending = !!state.defer;
+    if (state.loseReply) throw new TypeError('Connection reset by peer');
     return ok({paused, pending: state.pending});
   };
   vm.runInNewContext(controller, {
@@ -78,11 +79,25 @@ test('a pending worker change disables the switch and a failed write restores co
   state.pending = false;
   await poll();
   assert.equal(toggle.disabled, false);
+  assert.equal(notices.at(-1)[1], 'Auto capture resumed.');
   state.fail = true;
   toggle.checked = false;
   await toggle.onchange();
   assert.equal(toggle.checked, true);
   assert.equal(notices.at(-1)[2], true);
+});
+
+test('a lost reply confirms the actual state without sending a second browser write', async () => {
+  const {toggle, state, writes, notices, poll} = station();
+  await poll();
+  state.loseReply = true;
+  toggle.checked = true;
+  await toggle.onchange();
+  assert.deepEqual(writes, [false]);
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.disabled, false);
+  assert.equal(notices.at(-1)[1], 'Auto capture resumed.');
+  assert(!notices.some(entry => /reset by peer/i.test(entry[1])));
 });
 
 test('the public read-only camera does not activate the capture control', () => {

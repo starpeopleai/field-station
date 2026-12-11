@@ -1,5 +1,5 @@
 """Saved-model live tagging, confirmed station events, and native postprocessing."""
-import json,os,threading,time,urllib.request,urllib.error
+import http.client,json,os,threading,time,urllib.request,urllib.error
 import cv2
 import numpy as np
 import lab
@@ -31,6 +31,7 @@ class LiveMonitor:
         self.state=dict(enabled=self.config['enabled'],phase='starting',objects=[],motion_objects=[],events=lab.read(self.folder/'events.json',[]))
         self.no_signal_detector=NoSignalDetector();self.signal_checked=0
         self.analysis_preview=None
+        self.capture_command_lock=threading.Lock()
         self.image=None;self.token=None;self.model_id=None;self.templates=None;self.gate=Confirmation();self.frame_stamp=None;self.next_capture_attempt=0;self.station_url='http://127.0.0.1:8090';self.lock=threading.RLock()
         if start_workers:
             from native_capture import NativeCapture
@@ -51,7 +52,7 @@ class LiveMonitor:
         if body is not None and not self.token:self.token=self.station('/api/capture/state' if path=='/api/capture/pause' else '/api/session')['csrf']
         request=urllib.request.Request(self.station_url+path,data=None if body is None else json.dumps(body).encode(),headers={} if body is None else {'Content-Type':'application/json','X-Station-Token':self.token})
         try:
-            with urllib.request.urlopen(request,timeout=60 if path=='/api/capture/pause' else 15) as response:return json.load(response)
+            with urllib.request.urlopen(request,timeout=3 if path in ('/api/capture/pause','/api/capture/state') else 15) as response:return json.load(response)
         except urllib.error.HTTPError as exc:
             if exc.code==403:
                 self.token=None
@@ -115,7 +116,21 @@ class LiveMonitor:
     def capture_status(self):
         result=self.station('/api/capture/state');result.pop('csrf',None);return result
     def pause_capture(self,body):
-        return self.station('/api/capture/pause',body)
+        requested=body.get('paused')
+        if type(requested) is not bool:raise ValueError('paused must be true or false')
+        transport_errors=(OSError,http.client.HTTPException)
+        # Serialize operator intents. A reset can occur before or after the
+        # worker persists the requested mode. Read it back before resubmitting.
+        with self.capture_command_lock:
+            for attempt in range(3):
+                try:return self.station('/api/capture/pause',{'paused':requested})
+                except transport_errors:pass
+                time.sleep(.2*(attempt+1))
+                try:state=self.capture_status()
+                except transport_errors:continue
+                if state.get('capture_paused') is requested:
+                    return dict(paused=requested,pending=state['pending'])
+            raise ConnectionError('The capture worker could not confirm the change. Please try again.')
     def session_status(self):
         result=self.station('/api/session');result.pop('csrf',None)
         result['recent_manual']=lab.read(self.folder/'manual-sessions.json',[])[-20:]

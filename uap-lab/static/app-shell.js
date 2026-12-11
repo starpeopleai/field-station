@@ -217,7 +217,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
   control.style.marginLeft='0';control.style.whiteSpace='nowrap';
   header.insertBefore(control,document.getElementById('clearBacklog'));
  }
- let paused=null,pending=false,available=false,saving=false,revision=0,confirmedAt=null;
+ let paused=null,pending=false,available=false,saving=false,revision=0,confirmedAt=null,requestedPause=null;
  function render(value=paused,message=''){
   const transition=message||(pending?(value?'Pausing…':'Resuming…'):'');
   control.disabled=!available||saving||pending;
@@ -234,6 +234,16 @@ function pollWhileVisible(task, interval, onReconnect = false) {
  function accept(value,waiting){
   if(typeof value!=='boolean')throw Error('Capture status unavailable');
   paused=value;pending=waiting===true;available=true;confirmedAt=Date.now();
+  if(requestedPause===null)return;
+  if(value!==requestedPause){
+   window.stationNotifications.set('capturePauseNotice','Auto capture is still '+(value?'off':'on')+'. Try the switch again.',true);
+  }else if(pending){
+   window.stationNotifications.set('capturePauseNotice',value?'Pausing auto capture…':'Resuming auto capture…');
+   return;
+  }else{
+   window.stationNotifications.set('capturePauseNotice',value?'Auto capture paused.':'Auto capture resumed.');
+  }
+  requestedPause=null;
  }
  async function poll(){
   if(saving)return;
@@ -253,7 +263,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
  async function setPaused(requested){
   if(control.disabled||paused===null||requested===paused)return;
   if(confirmedAt===null||Date.now()-confirmedAt>=15000){available=false;render();await poll();if(!available||pending||requested===paused)return;}
-  saving=true;revision++;
+  saving=true;revision++;requestedPause=requested;
   render(requested,requested?'Pausing…':'Resuming…');
   try{
    const auth=await fetch('/api/labeled-frames/token',{cache:'no-store',signal:AbortSignal.timeout(8000)});
@@ -263,10 +273,9 @@ function pollWhileVisible(task, interval, onReconnect = false) {
    const result=await response.json();
    if(!response.ok)throw Error(result.error||'Capture control failed');
    accept(result.paused,result.pending);
-   window.stationNotifications.set('capturePauseNotice',pending?'Capture change requested. Waiting for the capture worker.':(paused?'Capture paused. Live preview stays on.':'Capture resumed.'));
-  }catch(error){
-   available=false;pending=false;confirmedAt=null;
-   window.stationNotifications.set('capturePauseNotice',error.message,true);
+  }catch{
+   available=false;confirmedAt=null;
+   window.stationNotifications.set('capturePauseNotice','Checking whether auto capture changed…');
   }finally{
    saving=false;render();await poll();
   }
