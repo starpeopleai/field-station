@@ -5,8 +5,8 @@ const stationTelemetry = (() => {
  const pending = new Map();
  function read(path) {
   if (!pending.has(path)) {
-   const timeout = window.FIELD_PUBLIC_READ_ONLY === true ? 45000 : 5000;
-   const request = fetch(path, {cache:'no-store', signal:AbortSignal.timeout(timeout)})
+   const timeout = window.FIELD_PUBLIC_READ_ONLY === true ? 45000 : 8000;
+   const request = fetch(path, {cache:'no-store', priority:path==='/api/live/session'?'high':'auto', signal:AbortSignal.timeout(timeout)})
     .then(response => {
      if (!response.ok) throw Error('Telemetry unavailable');
      return response.json();
@@ -49,9 +49,20 @@ function pollWhileVisible(task, interval, onReconnect = false) {
  const button=document.getElementById('menuToggle')||document.createElement('button');button.id='menuToggle';button.className='station-menu-button';button.type='button';button.setAttribute('aria-label','Open navigation');button.setAttribute('aria-expanded','false');button.setAttribute('aria-controls','mainNav');button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>';
  const brand=document.createElement('a');brand.className='station-brand';brand.href='/';brand.textContent='Field Station';
  let favicon=document.querySelector('link[rel=icon]');if(!favicon){favicon=document.createElement('link');favicon.rel='icon';document.head.append(favicon);}favicon.href='/favicon.png?v=exception-1';
- const modelHash=document.createElement('small');modelHash.className='station-model-hash';modelHash.textContent='Checking model…';brand.append(modelHash);let confirmedModelHash='';
+ const modelHash=document.createElement('small');modelHash.className='station-model-hash';modelHash.textContent='Checking model…';brand.append(modelHash);let confirmedModelHash='',modelConfirmedAt=null,modelUnavailableSince=null;
  function showModelStatus(hash,state){if(hash)confirmedModelHash=hash;modelHash.textContent=(confirmedModelHash?confirmedModelHash.slice(0,12):'Model')+(state==='live'?'':state==='error'?' · runtime error':' · status delayed');modelHash.title=state==='live'?confirmedModelHash:(confirmedModelHash?'Last confirmed model: '+confirmedModelHash+'. ':'')+(state==='error'?'Recognition reported an error.':'Waiting for a fresh runtime status.');}
- async function refreshModelHash(){if(document.hidden)return;try{const data=await stationTelemetry.read('/api/live/status');showModelStatus(data.active_model_hash||data.last_confirmed_model_hash,data.model_runtime_error?'error':data.active_model_hash?'live':'delayed');}catch{showModelStatus(null,'delayed');}}
+ async function refreshModelHash(){
+  if(document.hidden)return;
+  let data;
+  try{data=await stationTelemetry.read('/api/live/status');}catch{}
+  if(data?.model_runtime_error){modelConfirmedAt=null;modelUnavailableSince=null;showModelStatus(data.last_confirmed_model_hash,'error');return;}
+  if(data?.active_model_hash){
+   modelConfirmedAt=Date.now();modelUnavailableSince=null;showModelStatus(data.active_model_hash,'live');return;
+  }
+  if(modelUnavailableSince===null)modelUnavailableSince=Date.now();
+  if(Date.now()-(modelConfirmedAt??modelUnavailableSince)>=30000)showModelStatus(data?.last_confirmed_model_hash,'delayed');
+ }
+
  pollWhileVisible(refreshModelHash,10000);
  const title=document.createElement('span');title.className='station-page-title';title.textContent=titles[location.pathname]||({label:'Review detections',test:'Test model'}[new URLSearchParams(location.search).get('view')]||'Camera feed');
  const nav=document.getElementById('mainNav')||document.createElement('nav');nav.id='mainNav';nav.setAttribute('aria-label','Main navigation');nav.hidden=true;
@@ -206,7 +217,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
   control.style.marginLeft='0';control.style.whiteSpace='nowrap';
   header.insertBefore(control,document.getElementById('clearBacklog'));
  }
- let paused=null,pending=false,available=false,saving=false,revision=0;
+ let paused=null,pending=false,available=false,saving=false,revision=0,confirmedAt=null;
  function render(value=paused,message=''){
   const transition=message||(pending?(value?'Pausing…':'Resuming…'):'');
   control.disabled=!available||saving||pending;
@@ -222,7 +233,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
  }
  function accept(value,waiting){
   if(typeof value!=='boolean')throw Error('Capture status unavailable');
-  paused=value;pending=waiting===true;available=true;
+  paused=value;pending=waiting===true;available=true;confirmedAt=Date.now();
  }
  async function poll(){
   if(saving)return;
@@ -235,12 +246,13 @@ function pollWhileVisible(task, interval, onReconnect = false) {
    accept(state.capture_paused,state.pending);
   }catch{
    if(current!==revision)return;
-   available=false;pending=false;
+   if(confirmedAt===null||Date.now()-confirmedAt>=15000)available=false;
   }
   render();
  }
  async function setPaused(requested){
   if(control.disabled||paused===null||requested===paused)return;
+  if(confirmedAt===null||Date.now()-confirmedAt>=15000){available=false;render();await poll();if(!available||pending||requested===paused)return;}
   saving=true;revision++;
   render(requested,requested?'Pausing…':'Resuming…');
   try{
@@ -253,7 +265,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
    accept(result.paused,result.pending);
    window.stationNotifications.set('capturePauseNotice',pending?'Capture change requested. Waiting for the capture worker.':(paused?'Capture paused. Live preview stays on.':'Capture resumed.'));
   }catch(error){
-   available=false;pending=false;
+   available=false;pending=false;confirmedAt=null;
    window.stationNotifications.set('capturePauseNotice',error.message,true);
   }finally{
    saving=false;render();await poll();

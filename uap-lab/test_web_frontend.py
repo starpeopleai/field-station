@@ -1,4 +1,4 @@
-import http.client,json,os,tempfile,threading,time,unittest
+import gzip,http.client,json,os,tempfile,threading,time,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -9,8 +9,9 @@ class Backend(BaseHTTPRequestHandler):
   if self.path=='/api/disconnect':self.close_connection=True;return
   if self.path=='/api/service-health':data=b'{"ready":true,"instance":"one"}';status=200
   elif self.headers.get('Range'):data=b'abc';status=206
+  elif self.path.startswith('/api/live/status'):data=json.dumps({'samples':[0]*5000}).encode();status=200
   else:data=b'working';status=200
-  self.send_response(status);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+  self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
  def do_POST(self):
   data=self.rfile.read(int(self.headers['Content-Length']));self.send_response(200);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
  def log_message(self,*args):pass
@@ -23,6 +24,18 @@ class FrontendTests(unittest.TestCase):
   self.front.shutdown();self.front.server_close();self.backend.shutdown();self.backend.server_close();self.tmp.cleanup()
  def request(self,path='/',method='GET',body=None,headers={}):
   c=http.client.HTTPConnection('127.0.0.1',self.front.server_port,timeout=5);c.request(method,path,body,headers);r=c.getresponse();out=(r.status,r.read());c.close();return out
+ def test_camera_telemetry_negotiates_compression_without_altering_data(self):
+  for encoding,expected in [('gzip','gzip'),('gzip;q=0',None),('identity',None)]:
+   with self.subTest(encoding=encoding):
+    c=http.client.HTTPConnection('127.0.0.1',self.front.server_port,timeout=3)
+    try:
+     c.request('GET','/api/live/status',headers={'Accept-Encoding':encoding})
+     response=c.getresponse();raw=response.read()
+     self.assertEqual(response.getheader('Content-Encoding'),expected)
+     self.assertEqual(int(response.getheader('Content-Length')),len(raw))
+     self.assertIn('Accept-Encoding',response.getheader('Vary'))
+     self.assertEqual(json.loads(gzip.decompress(raw) if expected else raw),{'samples':[0]*5000})
+    finally:c.close()
  def test_camera_frames_bypass_unavailable_lab_and_skip_duplicates(self):
   preview=Path(self.tmp.name)/'preview.jpg';preview.write_bytes(b'camera-jpeg');self.front.preview=preview
   self.backend.shutdown();self.backend.server_close()
