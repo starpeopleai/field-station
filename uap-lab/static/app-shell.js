@@ -71,20 +71,11 @@ function pollWhileVisible(task, interval, onReconnect = false) {
   const main=document.createElement('main');main.className='station-training-page';for(const el of [...document.body.childNodes])if(el!==header&&!(el.nodeType===1&&['SCRIPT','STYLE','LINK'].includes(el.tagName)))main.append(el);document.body.append(main);
  }
 })();
-// Keep the same manual-recording input and its session state across rotation and resize.
+// Compact camera controls use the same status and recording input after rotation.
 (()=>{
- const viewer=document.getElementById('liveViewer');
- if(!viewer)return;
+ if(!document.getElementById('liveViewer'))return;
  const compact=matchMedia('(max-width: 767px), (orientation: landscape) and (pointer: coarse) and (max-height: 540px)');
- const record=window.FIELD_PUBLIC_READ_ONLY===true ? null : viewer.querySelector('.session-control');
- const originalSlot=document.createComment('Manual recording controls');
- record?.before(originalSlot);
- function layout(){
-  document.body.classList.toggle('compact-camera',compact.matches);
-  if(!record)return;
-  if(compact.matches)viewer.append(record);
-  else if(record.parentNode===viewer)originalSlot.after(record);
- }
+ const layout=()=>document.body.classList.toggle('compact-camera',compact.matches);
  layout();
  compact.addEventListener('change',layout);
 })();
@@ -199,20 +190,78 @@ function pollWhileVisible(task, interval, onReconnect = false) {
  pollWhileVisible(poll,3000,true);
 })();
 
-// Capture controls stay private across the operator workspaces.
+// The operator camera switch and workspace buttons share the same capture state.
 (()=>{
- if(!['/label-videos','/models','/metrics'].includes(location.pathname)||window.FIELD_PUBLIC_READ_ONLY===true)return;
- const header=document.querySelector('.station-header');if(!header)return;
- const button=document.createElement('button');button.id='pauseCapture';button.type='button';button.className='station-train-button';button.style.marginLeft='0';button.style.whiteSpace='nowrap';button.textContent='Pause capture';button.disabled=true;
- header.insertBefore(button,document.getElementById('clearBacklog'));
- let paused=false,busy=false;
- function render(value,pending=false){paused=value;button.textContent=pending?(paused?'Pausing…':'Resuming…'):(paused?'Resume capture':'Pause capture');button.setAttribute('aria-pressed',String(paused));button.disabled=busy||pending;}
- async function poll(){if(busy)return;try{const r=await fetch('/api/live/capture',{cache:'no-store',signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error();const state=await r.json();render(state.capture_paused===true,state.pending===true);}catch{button.disabled=true;button.title='Waiting for capture status';}}
- button.onclick=async()=>{if(busy)return;busy=true;button.disabled=true;try{
-  const auth=await fetch('/api/labeled-frames/token',{cache:'no-store'});if(!auth.ok)throw Error('Station unavailable');const {token}=await auth.json();
-  const response=await fetch('/api/live/pause',{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify({paused:!paused}),signal:AbortSignal.timeout(65000)});const result=await response.json();if(!response.ok)throw Error(result.error||'Capture control failed');render(result.paused,result.pending);
-  window.stationNotifications.set('capturePauseNotice',result.pending?'Capture change requested. Waiting for the capture worker.':(result.paused?'Capture paused. Live preview stays on.':'Capture resumed.'));
- }catch(e){window.stationNotifications.set('capturePauseNotice',e.message,true);}finally{busy=false;await poll();}};
+ if(window.FIELD_PUBLIC_READ_ONLY===true)return;
+ const toggle=document.getElementById('autoCaptureToggle');
+ const workspace=['/label-videos','/models','/metrics'].includes(location.pathname);
+ if(!toggle&&!workspace)return;
+ const control=toggle||document.createElement('button');
+ const feedback=document.getElementById('autoCaptureFeedback');
+ if(toggle){
+  document.getElementById('autoCaptureControl').hidden=false;
+ }else{
+  const header=document.querySelector('.station-header');if(!header)return;
+  control.id='pauseCapture';control.type='button';control.className='station-train-button';
+  control.style.marginLeft='0';control.style.whiteSpace='nowrap';
+  header.insertBefore(control,document.getElementById('clearBacklog'));
+ }
+ let paused=null,pending=false,available=false,saving=false,revision=0;
+ function render(value=paused,message=''){
+  const transition=message||(pending?(value?'Pausing…':'Resuming…'):'');
+  control.disabled=!available||saving||pending;
+  control.setAttribute('aria-busy',String(saving||pending));
+  if(toggle){
+   toggle.checked=value===false;
+   feedback.textContent=transition||(!available?'Waiting for capture status':'');
+  }else{
+   control.textContent=transition||(value?'Resume capture':'Pause capture');
+   control.setAttribute('aria-pressed',String(value===true));
+   control.title=available?'':'Waiting for capture status';
+  }
+ }
+ function accept(value,waiting){
+  if(typeof value!=='boolean')throw Error('Capture status unavailable');
+  paused=value;pending=waiting===true;available=true;
+ }
+ async function poll(){
+  if(saving)return;
+  const current=++revision;
+  try{
+   const response=await fetch('/api/live/capture',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+   if(!response.ok)throw Error('Capture status unavailable');
+   const state=await response.json();
+   if(current!==revision)return;
+   accept(state.capture_paused,state.pending);
+  }catch{
+   if(current!==revision)return;
+   available=false;pending=false;
+  }
+  render();
+ }
+ async function setPaused(requested){
+  if(control.disabled||paused===null||requested===paused)return;
+  saving=true;revision++;
+  render(requested,requested?'Pausing…':'Resuming…');
+  try{
+   const auth=await fetch('/api/labeled-frames/token',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+   if(!auth.ok)throw Error('Station unavailable');
+   const {token}=await auth.json();
+   const response=await fetch('/api/live/pause',{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify({paused:requested}),signal:AbortSignal.timeout(65000)});
+   const result=await response.json();
+   if(!response.ok)throw Error(result.error||'Capture control failed');
+   accept(result.paused,result.pending);
+   window.stationNotifications.set('capturePauseNotice',pending?'Capture change requested. Waiting for the capture worker.':(paused?'Capture paused. Live preview stays on.':'Capture resumed.'));
+  }catch(error){
+   available=false;pending=false;
+   window.stationNotifications.set('capturePauseNotice',error.message,true);
+  }finally{
+   saving=false;render();await poll();
+  }
+ }
+ if(toggle)toggle.onchange=()=>setPaused(!toggle.checked);
+ else control.onclick=()=>setPaused(!paused);
+ render();
  pollWhileVisible(poll,5000,true);
 })();
 
@@ -475,7 +524,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
 })();
 
 // Aircraft radar and private center settings.
-if(window.FIELD_PUBLIC_READ_ONLY!==true){const script=document.createElement("script");script.src="/air-traffic.js?v=1";document.head.append(script);}
+if(window.FIELD_PUBLIC_READ_ONLY!==true){const script=document.createElement("script");script.src="/air-traffic.js?v=camera-status-row-1";document.head.append(script);}
 
 // Keep the original label in the accessibility tree and preserve the button's width.
 (() => {

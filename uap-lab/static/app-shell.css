@@ -70,7 +70,7 @@ body.has-station-header.live-mode{padding:0!important}.has-station-header.live-m
 
 body.has-station-header main:has(#objectViews){max-width:none;width:100%;margin-inline:0;padding-inline:0}
 body.has-station-header #objectViews.review-sidebar{padding-inline-start:clamp(12px,1.5vw,24px)}
-#stationLivePip .pip-badge,#liveStatus,.object-label{border-radius:999px}
+#stationLivePip .pip-badge,.object-label{border-radius:999px}
 .object-label{top:8px!important;left:8px!important}
 
 .station-header .station-brand,button,.station-header .station-train-button,#modelsTable button,.category-tabs button,.category-tabs button[aria-pressed="true"],#objectViews button[aria-pressed="true"],#liveStatus,.object-label{font-weight:400!important}
@@ -145,7 +145,7 @@ body.live-mode.compact-camera {
   background: transparent !important; pointer-events: none !important;
 }
 .live-mode.compact-camera .station-header > :not(#menuToggle, #mainNav),
-.live-mode.compact-camera #liveViewer > :not(#liveStage, #noSignalCard, #liveStatus, .session-control),
+.live-mode.compact-camera #liveViewer > :not(#liveStage, #noSignalCard, #cameraControls),
 .live-mode.compact-camera #liveBoxes,
 .live-mode.compact-camera #stationNotifications > :not(.error) { display: none !important; }
 .live-mode.compact-camera .station-header #menuToggle {
@@ -157,17 +157,17 @@ body.live-mode.compact-camera {
   position: fixed; left: var(--camera-left); top: calc(var(--camera-top) + 50px);
   max-height: calc(100dvh - var(--camera-top) - 60px); overflow: auto; pointer-events: auto;
 }
-.live-mode.compact-camera #liveViewer #liveStatus {
-  position: absolute; top: calc(var(--camera-top) + 22px) !important; left: 50% !important;
-  transform: translate(-50%, -50%) !important; visibility: visible;
-  width: max-content; max-width: calc(100% - 128px); margin: 0;
-  color: #fff; background: rgb(12 16 18 / 76%); pointer-events: none;
+.live-mode.compact-camera #liveViewer > #cameraControls {
+  top: auto !important; bottom: max(20px, env(safe-area-inset-bottom)); left: 50%; right: auto;
+  transform: translateX(-50%); width: max-content !important; max-width: calc(100% - 32px);
+  align-items: center; gap: 8px; padding: 0; border: 0; background: none !important;
 }
-.live-mode.compact-camera #liveViewer > .session-control {
-  position: absolute; left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
-  transform: translateX(-50%); display: grid; place-items: center;
-  width: auto; max-width: none; margin: 0; padding: 0; gap: 0;
-  border: 0; background: none; opacity: 1; pointer-events: auto;
+.live-mode.compact-camera #cameraControls > :not(#liveStatus, #autoCaptureControl, .session-control) { display: none !important; }
+.live-mode.compact-camera #cameraControls #liveStatus { margin: 0; padding: 0; border: 0; }
+.live-mode.compact-camera #autoCaptureControl { align-self: stretch; min-width: 132px; margin: 0; padding: 0; border: 0; }
+.live-mode.compact-camera #cameraControls .session-control {
+  position: static; display: grid; place-items: center; width: auto; max-width: none;
+  margin: 0; padding: 0; gap: 0; border: 0; background: none; opacity: 1; pointer-events: auto;
 }
 .live-mode.compact-camera .session-control :is(#sessionLabel, #sessionStatus) {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);

@@ -10,8 +10,6 @@
 
 .public-readonly #infoToggle,.public-readonly #infoPanel,.public-readonly #sessionLabel{display:none!important}
 
-.public-readonly #liveStatus{position:fixed;top:64px;max-width:calc(100vw - 24px)}
-
 .public-readonly .rf-overlay .session-control{display:none!important}
 
 .public-readonly #modelsTable th:last-child,.public-readonly #modelsTable td:last-child{display:none}

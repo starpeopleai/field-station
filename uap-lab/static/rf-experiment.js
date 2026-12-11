@@ -3,7 +3,7 @@
 (()=>{
  const readOnly=window.FIELD_PUBLIC_READ_ONLY===true;
  if(readOnly&&!window.FIELD_PUBLIC_SNAPSHOT)return;
- const target=document.getElementById('rfOverlay');if(!target)return;
+ const target=document.getElementById('cameraControls');if(!target)return;
  const panel=document.createElement('dialog');panel.className='rf-experiment';panel.setAttribute('aria-labelledby','rfDialogTitle');
  const trigger=document.createElement('button');trigger.type='button';trigger.className='rf-message-trigger';trigger.textContent='RF message';trigger.onclick=()=>panel.showModal();
  panel.innerHTML=`<header class="rf-dialog-header"><h2 id="rfDialogTitle">RF message</h2><button type="button" id="rfClose" aria-label="Close RF message">×</button></header>
@@ -34,7 +34,7 @@
  <div class="rf-message-actions"><button type="submit" value="preview">Dry run</button><button type="submit" value="transmit" id="rfSend" disabled>Transmit</button><button type="button" id="rfStop">Stop</button></div></form>
  <p id="rfResult" role="status">Loading RF status…</p>
  </div>`;
- target.prepend(trigger);document.body.append(panel);
+ target.querySelector('#liveStatus').after(trigger);document.body.append(panel);
  const q=id=>panel.querySelector('#'+id),profile=q('rfProfile'),setup=q('rfSetupForm'),message=q('rfMessageForm'),arm=q('rfArm'),send=q('rfSend'),result=q('rfResult');
  if(readOnly){
   panel.dataset.readOnly='true';
