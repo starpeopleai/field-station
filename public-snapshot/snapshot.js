@@ -51,7 +51,7 @@ if(location.pathname.length>1&&location.pathname.endsWith('/'))history.replaceSt
    if(overlay){
     const controls=await load('/snapshot/camera-controls.json').catch(()=>({}));
     const addSwitch=(id,text,value)=>{let input=document.getElementById(id);if(!input){const row=document.createElement('div');row.className='ce5-control';const label=document.createElement('label');label.htmlFor=id;label.textContent=text;input=document.createElement('input');input.id=id;input.type='checkbox';input.setAttribute('role','switch');input.setAttribute('aria-label',text);row.append(label,input);overlay.prepend(row);}input.disabled=true;input.checked=value===true;input.title=typeof value==='boolean'?'Read only · state at snapshot':'Read only · state unavailable in this snapshot';input.closest('.ce5-control,.session-control')?.removeAttribute('hidden');};
-    addSwitch('ce5Toggle','CE5 Tones',controls.ce5_playing);addSwitch('liveStreamToggle','Live stream',controls.live_streaming);
+    addSwitch('ce5Toggle','CE5 tones',controls.ce5_playing);addSwitch('liveStreamToggle','Live stream',controls.live_streaming);
     const rfTrigger=overlay.querySelector('.rf-message-trigger');if(rfTrigger)overlay.prepend(rfTrigger);
     const status=overlay.querySelector('#liveStatus');if(status)overlay.prepend(status);
     const manual=document.getElementById('sessionToggle');if(manual){manual.disabled=true;manual.title='Read only · state at snapshot';}

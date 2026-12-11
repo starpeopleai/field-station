@@ -103,7 +103,7 @@ function updateLiveHealth(error=null){
  $('liveViewer').classList.toggle('manual-start-unavailable',!cameraReadyForRecording());
  $('liveViewer').classList.toggle('manual-recording-active',manualActive);
  $('sessionToggle').disabled=window.FIELD_PUBLIC_READ_ONLY===true||sessionBusy||!sessionFresh||(!manualActive&&!cameraReadyForRecording());
- $('sessionLabel').textContent=manualActive&&!cameraReadyForRecording()?'Stop recording':'Manual Recording';
+ $('sessionLabel').textContent=manualActive&&!cameraReadyForRecording()?'Stop recording':'Manual recording';
  const node=$('liveStatus'),reason=error||liveState?.preview_error||sessionState?.camera_error;
  const recording=!!sessionState?.active&&sessionState.active.state==='recording'&&sessionFresh;
  if(noSignal){node.dataset.state='no-signal';node.querySelector('span:last-child').textContent='No signal';node.title='Cam Link is connected; waiting for the camera HDMI signal';node.setAttribute('aria-label','No camera signal');return}
