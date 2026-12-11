@@ -13,7 +13,7 @@ function renderTargets(){if(!current)return;const selected=$('trackObject').valu
 function notice(text,error=false){if(window.stationNotifications&&/^Connection (to the station timed out|is slow)/.test(text)){window.stationNotifications.set('stationConnectionNotice','Connection is slow. Waiting for the station…',true);$('notice').textContent='';return;}$('notice').textContent=text;$('notice').classList.toggle('error',error)}
 function pretty(s){if(s==='not_anomalous')return 'Not Anomalous';if(s==='cloud')return 'Cloud/Sky';if(s==='house')return 'Building/Structure';return s.replaceAll('_',' ').replace(/^./,x=>x.toUpperCase())}
 function clock(s){return Math.floor(s/60)+':'+Math.floor(s%60).toString().padStart(2,'0')}
-async function api(path,body,timeout=30000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeout);try{const r=await fetch(path,{...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify(body)}),signal:controller.signal});const data=await r.json();if(!r.ok)throw Error(data.error||r.statusText);return data}catch(e){if(e.name==='AbortError')throw Error(window.FIELD_PUBLIC_READ_ONLY===true||body===undefined?'Connection to the station timed out. Please try again.':'Connection timed out. Your selections are kept; try again.');throw e}finally{clearTimeout(timer)}}
+async function api(path,body,timeout=30000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeout);try{const r=await fetch(path,{...(body===undefined&&path==='/api/live/rf'?{priority:'low'}:{}),...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify(body)}),signal:controller.signal});const data=await r.json();if(!r.ok)throw Error(data.error||r.statusText);return data}catch(e){if(e.name==='AbortError')throw Error(window.FIELD_PUBLIC_READ_ONLY===true||body===undefined?'Connection to the station timed out. Please try again.':'Connection timed out. Your selections are kept; try again.');throw e}finally{clearTimeout(timer)}}
 
 function option(value,label){const o=document.createElement('option');o.value=value;o.textContent=label;return o}
 function link(text,url){const a=document.createElement('a');a.textContent=text;a.href=url;a.target='_blank';a.rel='noopener';return a}
@@ -77,6 +77,11 @@ function renderRuns(){if(!state.runs.length)return;for(const run of state.runs){
 Promise.resolve().then(()=>refresh(true)).then(()=>{if(mode==='label'&&new URLSearchParams(location.search).has('video')&&window.FIELD_PUBLIC_READ_ONLY!==true)return refresh()}).catch(e=>notice(e.message,true));setInterval(()=>{if(!document.hidden&&!busy&&activePointer===null&&!corner)refresh().catch(()=>{})},mode==='label'?60000:4000);
 
 let liveState,sessionState,livePolling=false,liveImageLoading=false,sessionBusy=false,liveFrameReceivedAt=null,lastRenderedFrameEpoch=null,sessionReceivedAt=null;
+// Allow two missed polls, but require a fresh session identity before recording writes.
+const sessionGraceMs=15000, sessionOpenedAt=performance.now();
+function recentSession(maxAge=sessionGraceMs){
+ return sessionReceivedAt!==null&&performance.now()-sessionReceivedAt<maxAge;
+}
 function cameraReadyForRecording(){return !sessionState?.recording_paused&&liveState?.camera_no_signal===false&&!liveState?.preview_error&&liveFrameReceivedAt!==null&&performance.now()-liveFrameReceivedAt<5000}
 function updateLiveHealth(error=null){
  const analysis=liveState?.native_analysis;
@@ -92,14 +97,15 @@ function updateLiveHealth(error=null){
  const showStandby=noSignal||liveFrameReceivedAt===null||performance.now()-liveFrameReceivedAt>=20000;
  $('noSignalCard').hidden=!showStandby;
  $('liveViewer').classList.toggle('no-camera-signal',showStandby);
- const sessionFresh=sessionReceivedAt!==null&&performance.now()-sessionReceivedAt<5000;
+ const sessionFresh=recentSession();
+ if(!sessionFresh&&performance.now()-sessionOpenedAt>=sessionGraceMs)$('sessionStatus').textContent='Recording status unavailable';
  const manualActive=!!sessionState?.active&&sessionState.active.capture_origin!=='provisional_motion';
  $('liveViewer').classList.toggle('manual-start-unavailable',!cameraReadyForRecording());
  $('liveViewer').classList.toggle('manual-recording-active',manualActive);
  $('sessionToggle').disabled=window.FIELD_PUBLIC_READ_ONLY===true||sessionBusy||!sessionFresh||(!manualActive&&!cameraReadyForRecording());
- $('sessionLabel').textContent=manualActive&&!cameraReadyForRecording()?'Stop recording':'Manual Recording';
+ $('sessionLabel').textContent=manualActive&&!cameraReadyForRecording()?'Stop recording':'Manual recording';
  const node=$('liveStatus'),reason=error||liveState?.preview_error||sessionState?.camera_error;
- const recording=!!sessionState?.active&&sessionState.active.state==='recording'&&sessionReceivedAt!==null&&performance.now()-sessionReceivedAt<5000;
+ const recording=!!sessionState?.active&&sessionState.active.state==='recording'&&sessionFresh;
  if(noSignal){node.dataset.state='no-signal';node.querySelector('span:last-child').textContent='No signal';node.title='Cam Link is connected; waiting for the camera HDMI signal';node.setAttribute('aria-label','No camera signal');return}
  node.dataset.state=connected?(recording?'recording':'live'):'connecting';
  node.querySelector('span:last-child').textContent=connected?(sessionState?.recording_paused|| (recording?'Recording':'Live')):sessionState?.camera_error?.includes('storage reserve')?'Reclaiming storage…':'Reconnecting…';
@@ -144,19 +150,47 @@ async function pollLive(){
   paintLiveTags();updateLiveHealth();
  }catch(e){updateLiveHealth(e.message)}finally{livePolling=false}
 }
-let sessionPolling=false;
-async function pollSession(){
- if(document.hidden||mode!=='live'||sessionPolling)return;sessionPolling=true;
- try{
-  sessionState=await (window.stationTelemetry?.read('/api/live/session') ?? api('/api/live/session',undefined,window.FIELD_PUBLIC_READ_ONLY===true?45000:4000));sessionReceivedAt=performance.now();const active=sessionState.active;
-  $('sessionToggle').checked=!!active&&active.capture_origin!=='provisional_motion';$('sessionToggle').disabled=sessionBusy;
-  $('sessionStatus').textContent=active?(active.capture_origin==='provisional_motion'?'Provisional capture · ':'Recording · ')+active.id+' · '+(active.rf_records||0)+' RF snapshots':'';
- }catch(e){sessionReceivedAt=null;$('sessionStatus').textContent='Recording status unavailable';$('sessionToggle').disabled=true}finally{sessionPolling=false;updateLiveHealth()}
+let sessionRequest=null;
+function pollSession(forAction=false){
+ if(document.hidden||mode!=='live'||(sessionBusy&&!forAction))return Promise.resolve(false);
+ if(sessionRequest)return sessionRequest;
+ sessionRequest=(async()=>{
+  try{
+   const state=await (window.stationTelemetry?.read('/api/live/session')??api('/api/live/session',undefined,window.FIELD_PUBLIC_READ_ONLY===true?45000:8000));
+   if(!state||!Object.hasOwn(state,'active'))return false;
+   sessionState=state;sessionReceivedAt=performance.now();
+   const active=state.active;
+   $('sessionToggle').checked=!!active&&active.capture_origin!=='provisional_motion';
+   $('sessionStatus').textContent=active?(active.capture_origin==='provisional_motion'?'Provisional capture · ':'Recording · ')+active.id+' · '+(active.rf_records||0)+' RF snapshots':'';
+   return true;
+  }catch{return false;}
+ })().finally(()=>{sessionRequest=null;updateLiveHealth();});
+ return sessionRequest;
 }
 setInterval(pollSession,1000);setInterval(()=>{if(mode==='live')updateLiveHealth()},1000);pollSession();
 
 
-async function manualSession(action){if(sessionBusy||window.FIELD_PUBLIC_READ_ONLY===true)return;if(action==='start'&&!cameraReadyForRecording()){$('sessionToggle').checked=!!sessionState?.active&&sessionState.active.capture_origin!=='provisional_motion';updateLiveHealth();return;}sessionBusy=true;$('sessionToggle').disabled=true;try{await api('/api/live/'+action,action==='stop'?{session_id:sessionState?.active?.id}:{});notice(action==='start'?'Manual session recording. Video and RF logs are being saved.':'Session stopped. Automatic model-triggered capture remains armed.')}catch(e){$('sessionToggle').checked=!!sessionState?.active;notice(e.message,true)}finally{sessionBusy=false;await pollSession()}}
+async function manualSession(action){
+ if(sessionBusy||window.FIELD_PUBLIC_READ_ONLY===true)return;
+ const expectedId=sessionState?.active?.id;
+ sessionBusy=true;updateLiveHealth();
+ try{
+  if((sessionRequest||!recentSession(5000))&&!await pollSession(true)){
+   notice('Could not confirm recording status. Try again.',true);return;
+  }
+  const active=sessionState?.active;
+  if(active?.id!==expectedId)return;
+  if(action==='start'&&!cameraReadyForRecording())return;
+  if(action==='stop'&&(!active?.id||active.capture_origin==='provisional_motion'))return;
+  await api('/api/live/'+action,action==='stop'?{session_id:expectedId}:{});
+  notice(action==='start'?'Manual session recording. Video and RF logs are being saved.':'Session stopped. Automatic model-triggered capture remains armed.');
+ }catch(error){notice(error.message,true);}
+ finally{
+  await pollSession(true);sessionBusy=false;
+  $('sessionToggle').checked=!!sessionState?.active&&sessionState.active.capture_origin!=='provisional_motion';
+  updateLiveHealth();
+ }
+}
 $('sessionToggle').onchange=()=>manualSession($('sessionToggle').checked?'start':'stop');
 setInterval(pollLive,window.FIELD_PUBLIC_READ_ONLY===true?250:1000);
 // Preview requests run independently of status, inference and recording I/O.
@@ -456,7 +490,7 @@ if(window.FIELD_PUBLIC_READ_ONLY!==true && $('rfNarrow') && $('liveViewer')){
  select.onchange=()=>{narrowMeasure=select.value;panel.querySelector('small').textContent=narrowMeasure==='waterfall'?'−86 to −55 dB · One row per completed band scan':narrowMeasure==='sweep'?'−80 to −40 dB · One row per receiver sweep':'−80 to −40 dB · Left-edge marks indicate missing data';renderRF();};
  new ResizeObserver(drawExpandedWaterfall).observe(panel);
 }
-function paintRF(id,data){const palette=rfPalette();for(const id of ['rfOverlay','sessionLabel','sessionStatus'])$(id).style.color=palette.ink;$('rfOverlay').style.background='transparent';const canvas=$(id);if(canvas.closest('#liveTelemetry')){const target=Math.max(140,Math.round(canvas.clientHeight/Math.max(1,canvas.clientWidth)*canvas.width));if(canvas.height!==target)canvas.height=target;}const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,plotBottom=h-33,plotHeight=plotBottom-35;ctx.clearRect(0,0,w,h);ctx.font='20px "IBM Plex Mono", monospace';ctx.fillStyle=palette.ink;const range=data?.range_hz,values=data?.maximum_db||data?.average_db;const age=Math.max(0,rfNow()-(data?.timestamp||0)),fresh=age<5;if(!range||!Array.isArray(values)){ctx.fillText((id==='rfNarrow'?'Narrow band':'Wide band')+' · waiting for receiver',0,70);return false}if(id==='rfNarrow'&&values.length)return paintNarrowWaterfall(ctx,data,w,h,palette.ink);ctx.fillText((range[0]/1e6).toFixed(0)+'–'+(range[1]/1e6).toFixed(0)+' MHz',0,22);ctx.textAlign='right';const displayed=[];for(let x=0;x<w;x++){let peak=-Infinity;for(let i=Math.floor(x*values.length/w);i<Math.max(Math.floor(x*values.length/w)+1,Math.floor((x+1)*values.length/w));i++)if(typeof values[i]==='number'&&Number.isFinite(values[i]))peak=Math.max(peak,values[i]);if(Number.isFinite(peak))displayed.push(peak);}const axis=rfDisplayScale(id,displayed,performance.now()/1000,fresh);ctx.fillText(axis.high.toFixed(1)+' dB',w,22);ctx.fillText(axis.low.toFixed(1)+' dB',w,h-8);ctx.textAlign='left';ctx.strokeStyle=palette.ink;ctx.lineWidth=2;for(const y of [35,(35+plotBottom)/2,plotBottom]){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}ctx.strokeStyle=palette.ink;ctx.lineWidth=2;ctx.beginPath();let pen=false;const plotWidth=w;for(let x=0;x<plotWidth;x++){const start=Math.floor(x*values.length/plotWidth),end=Math.max(start+1,Math.floor((x+1)*values.length/plotWidth));let peak=-Infinity;for(let i=start;i<end;i++){const v=values[i];if(typeof v==='number'&&Number.isFinite(v))peak=Math.max(peak,v)}if(!Number.isFinite(peak)){pen=false;continue}const y=plotBottom-Math.max(0,Math.min(1,(peak-axis.low)/(axis.high-axis.low)))*plotHeight;if(pen)ctx.lineTo(x,y);else{ctx.moveTo(x,y);pen=true}}ctx.stroke();if(id==='rfWide')paintRFContext(ctx,range,plotWidth,plotHeight,palette.ink);if(!fresh){ctx.fillStyle=palette.ink;ctx.fillText('Last reading '+Math.floor(age)+'s ago · reconnecting',0,h-8)}return fresh}
+function paintRF(id,data){const palette=rfPalette();for(const id of ['rfOverlay','sessionLabel','sessionStatus'])$(id).style.color=palette.ink;const controls=$('cameraControls');if(controls)controls.style.color=palette.ink;$('rfOverlay').style.background='transparent';const canvas=$(id);if(canvas.closest('#liveTelemetry')){const target=Math.max(140,Math.round(canvas.clientHeight/Math.max(1,canvas.clientWidth)*canvas.width));if(canvas.height!==target)canvas.height=target;}const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height,plotBottom=h-33,plotHeight=plotBottom-35;ctx.clearRect(0,0,w,h);ctx.font='20px "IBM Plex Mono", monospace';ctx.fillStyle=palette.ink;const range=data?.range_hz,values=data?.maximum_db||data?.average_db;const age=Math.max(0,rfNow()-(data?.timestamp||0)),fresh=age<5;if(!range||!Array.isArray(values)){ctx.fillText((id==='rfNarrow'?'Narrow band':'Wide band')+' · waiting for receiver',0,70);return false}if(id==='rfNarrow'&&values.length)return paintNarrowWaterfall(ctx,data,w,h,palette.ink);ctx.fillText((range[0]/1e6).toFixed(0)+'–'+(range[1]/1e6).toFixed(0)+' MHz',0,22);ctx.textAlign='right';const displayed=[];for(let x=0;x<w;x++){let peak=-Infinity;for(let i=Math.floor(x*values.length/w);i<Math.max(Math.floor(x*values.length/w)+1,Math.floor((x+1)*values.length/w));i++)if(typeof values[i]==='number'&&Number.isFinite(values[i]))peak=Math.max(peak,values[i]);if(Number.isFinite(peak))displayed.push(peak);}const axis=rfDisplayScale(id,displayed,performance.now()/1000,fresh);ctx.fillText(axis.high.toFixed(1)+' dB',w,22);ctx.fillText(axis.low.toFixed(1)+' dB',w,h-8);ctx.textAlign='left';ctx.strokeStyle=palette.ink;ctx.lineWidth=2;for(const y of [35,(35+plotBottom)/2,plotBottom]){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}ctx.strokeStyle=palette.ink;ctx.lineWidth=2;ctx.beginPath();let pen=false;const plotWidth=w;for(let x=0;x<plotWidth;x++){const start=Math.floor(x*values.length/plotWidth),end=Math.max(start+1,Math.floor((x+1)*values.length/plotWidth));let peak=-Infinity;for(let i=start;i<end;i++){const v=values[i];if(typeof v==='number'&&Number.isFinite(v))peak=Math.max(peak,v)}if(!Number.isFinite(peak)){pen=false;continue}const y=plotBottom-Math.max(0,Math.min(1,(peak-axis.low)/(axis.high-axis.low)))*plotHeight;if(pen)ctx.lineTo(x,y);else{ctx.moveTo(x,y);pen=true}}ctx.stroke();if(id==='rfWide')paintRFContext(ctx,range,plotWidth,plotHeight,palette.ink);if(!fresh){ctx.fillStyle=palette.ink;ctx.fillText('Last reading '+Math.floor(age)+'s ago · reconnecting',0,h-8)}return fresh}
 async function pollRF(){if(document.hidden||mode!=='live'||rfPolling)return;rfPolling=true;try{const data=await api('/api/live/rf',undefined,window.FIELD_PUBLIC_READ_ONLY===true?45000:4000);if(Number.isInteger(data.local_hour))rfLocalHour=data.local_hour;if(Number.isFinite(data.server_epoch)){rfServerEpoch=data.server_epoch;rfServerReceived=performance.now()}for(const role of ['narrow','wide'])if(data.receivers?.[role])rfLast[role]=data.receivers[role];renderRF()}catch{renderRF(true)}finally{rfPolling=false}}
 setInterval(pollRF,1000);
 function animateWaterfall(){

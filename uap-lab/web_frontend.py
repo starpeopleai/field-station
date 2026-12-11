@@ -1,4 +1,5 @@
 """Persistent HTTP entry point while the lab is restarted for maintenance."""
+import gzip
 import re
 import argparse,http.client,json,os,socket,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -8,6 +9,15 @@ from threading import Lock
 from urllib.parse import urlsplit,parse_qs
 
 HOP={'connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade'}
+
+def accepts_gzip(value):
+ for option in value.lower().split(','):
+  encoding,_,quality=option.strip().partition(';')
+  if encoding.strip()=='gzip':
+   if not quality:return True
+   try:return 0 < float(quality.strip().removeprefix('q=')) <= 1
+   except ValueError:return False
+ return False
 
 def maintenance(path):
  try:
@@ -149,10 +159,21 @@ class Frontend(BaseHTTPRequestHandler):
     chunk=self.rfile.read(min(1024*1024,remaining))
     if not chunk:raise ConnectionError('Interrupted upload')
     connection.send(chunk);remaining-=len(chunk)
-   response=connection.getresponse();self.send_response(response.status)
+   response=connection.getresponse()
+   small_json=(self.command=='GET' and path in ('/api/live/status','/api/live/rf','/api/live/lband','/api/live/session') and response.status==200 and
+               response.getheader('Content-Type','').startswith('application/json') and
+               not self.headers.get('Range') and not response.getheader('Content-Encoding') and
+               response.length is not None and 1024<=response.length<=2*1024*1024)
+   packed=gzip.compress(response.read(),compresslevel=1,mtime=0) if small_json and accepts_gzip(self.headers.get('Accept-Encoding','')) else None
+   self.send_response(response.status)
    for key,value in response.getheaders():
-    if key.lower() not in HOP:self.send_header(key,value)
+    if key.lower() in HOP or (packed is not None and key.lower() in ('content-length','etag','accept-ranges')):continue
+    self.send_header(key,value)
+   if small_json:self.send_header('Vary','Accept-Encoding')
+   if packed is not None:
+    self.send_header('Content-Encoding','gzip');self.send_header('Content-Length',str(len(packed)))
    self.send_header('Connection','close');self.end_headers();started=True;self.close_connection=True
+   if packed is not None:self.wfile.write(packed);return
    if self.command!='HEAD':
     while True:
      chunk=response.read(256*1024)

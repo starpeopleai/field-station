@@ -3,6 +3,9 @@ const html=fs.readFileSync(__dirname+'/static/index.html','utf8');
 const source=fs.readFileSync(__dirname+'/static/app.js','utf8');
 const ids=[...html.matchAll(/id="([^"]+)"/g)].map(m=>m[1]);
 assert.equal(ids.length,new Set(ids).size);
+const cameraControls=html.slice(html.indexOf('id="cameraControls"'),html.indexOf('id="rfOverlay"'));
+assert.match(cameraControls,/aria-label="Camera controls">\s*<p id="liveStatus"[^>]*role="status"[^>]*><span class="status-dot"/);
+assert(cameraControls.includes('id="liveStreamControl"')&&cameraControls.includes('id="sessionToggle"'));
 assert(!html.includes('class="mark"'));
 assert(!html.match(/id="sessionToggle"[^>]*\bchecked\b/));
 const noop=()=>{};
@@ -10,9 +13,9 @@ function element(){return {hidden:false,value:'',checked:false,disabled:false,st
  classList:{toggle:noop,add:noop,remove:noop},getContext:()=>({clearRect:noop,drawImage:noop,fillText:noop,fillRect:noop,strokeRect:noop,beginPath:noop,moveTo:noop,lineTo:noop,stroke:noop,setLineDash:noop,measureText:()=>({width:10})}),
  querySelector:()=>({textContent:""}),getBoundingClientRect:()=>({width:1280,height:800}),replaceChildren:noop,append:noop,setAttribute:noop,addEventListener:noop,focus:noop,pause:noop,closest:()=>null};}
 const nodes=Object.fromEntries(ids.map(id=>[id,element()]));nodes.canvas.parentElement=element();nodes.labelSource.value='all';nodes.mainNav.hidden=true;nodes.infoPanel.hidden=true;
-let active=null,failStart=false;const posts=[],gets=[];
+let active=null,failStart=false,failSession=false,clockMs=1000;const posts=[],gets=[];
 const fixture={token:'test',free_bytes:100000,labels:['anomalous','bird'],videos:[],runs:[],model:null,publication:{enabled:true,phase:'published',url:'https://github.com/example/model'}};
-const context={performance:{now:()=>1000},URLSearchParams,location:{search:"",href:"http://station/"},CustomEvent:class{},console,AbortController,Date,Math,Number,Map,Set,Uint8Array,Promise,
+const context={performance:{now:()=>clockMs},URLSearchParams,location:{search:"",href:"http://station/"},CustomEvent:class{},console,AbortController,Date,Math,Number,Map,Set,Uint8Array,Promise,
  document:{querySelector:()=>null,getElementById:id=>{assert(nodes[id],id);return nodes[id]},createElement:element,createTextNode:v=>v,createDocumentFragment:element,addEventListener:noop,body:element(),activeElement:null},
  window:{addEventListener:noop,dispatchEvent:noop},localStorage:{getItem:()=>null,setItem:noop,removeItem:noop},
  requestAnimationFrame:noop,ResizeObserver:class{observe(){}},setTimeout:()=>1,clearTimeout:noop,setInterval:noop,
@@ -20,7 +23,7 @@ const context={performance:{now:()=>1000},URLSearchParams,location:{search:"",hr
   if(options.method==='POST'){posts.push({path,body:JSON.parse(options.body)});if(path.endsWith('/start')){if(failStart)return {ok:false,json:async()=>({error:'Capture unavailable'})};active={id:'session-1',rf_records:2}}else if(path.endsWith('/stop'))active=null;data={};}
   else if(path==='/api/labeled-frames/token')data={token:'test'};
   else if(path==='/api/state')data=fixture;
-  else if(path==='/api/live/session')data={active,recent_manual:[]};
+  else if(path==='/api/live/session'){if(failSession)throw Error('Transient read failure');data={active,recent_manual:[]};}
   else if(path==='/api/live/status')data={objects:[],events:[]};
   else if(path==='/api/live/rf')data={receivers:{}};
   else throw Error('Unexpected request '+path);
@@ -73,6 +76,26 @@ async function settle(){for(let i=0;i<30;i++)await Promise.resolve()}
  assert.equal(vm.runInContext('cameraReadyForRecording()',context),false,'Fresh preview does not permit recording during recovery');
  vm.runInContext('sessionState.recording_paused=null',context);
  assert.equal(vm.runInContext('cameraReadyForRecording()',context),true,'Recording available after recovery');
+ // A missed sample must not discard confirmed state. A prolonged outage expires it.
+ active={id:'stable',state:'recording'};await vm.runInContext('pollSession()',context);
+ failSession=true;clockMs+=6000;
+ vm.runInContext('liveFrameReceivedAt=performance.now()',context);
+ await vm.runInContext('pollSession()',context);
+ assert.equal(nodes.sessionToggle.disabled,false);
+ assert.equal(nodes.sessionToggle.checked,true);
+ assert.equal(nodes.liveStatus.dataset.state,'recording');
+ assert(!nodes.sessionStatus.textContent.includes('unavailable'));
+ const beforeDelay=posts.length;
+ await vm.runInContext("manualSession('stop')",context);
+ assert.equal(posts.length,beforeDelay,'A delayed read cannot stop an unconfirmed session');
+ clockMs+=10000;vm.runInContext('liveFrameReceivedAt=performance.now();updateLiveHealth()',context);
+ assert.equal(nodes.sessionToggle.disabled,true);
+ assert.equal(nodes.sessionStatus.textContent,'Recording status unavailable');
+ failSession=false;active={id:'replacement',state:'recording'};
+ await vm.runInContext("manualSession('stop')",context);
+ assert.equal(posts.length,beforeDelay,'Never stop a recording that replaced the one displayed');
+ assert.equal(nodes.sessionToggle.disabled,false);
+ assert(nodes.sessionStatus.textContent.includes('replacement'));
  const beforeSuggestionPosts=posts.length;
  vm.runInContext("current={id:'fixture',annotations:[]};state={labels:['bird','airplane']};drafts=[];frozen={native:true,time:.1,image:{}};activeSuggestion={id:'one',track_id:'bird-track',time:.1,bounds:{x:.1,y:.1,w:.1,h:.1}}",context);
  nodes.suggestionLabel.value='';nodes.useSuggestion.onclick();assert.equal(vm.runInContext('drafts.length',context),0,'Unknown label cannot be accepted');

@@ -5,8 +5,8 @@ const stationTelemetry = (() => {
  const pending = new Map();
  function read(path) {
   if (!pending.has(path)) {
-   const timeout = window.FIELD_PUBLIC_READ_ONLY === true ? 45000 : 5000;
-   const request = fetch(path, {cache:'no-store', signal:AbortSignal.timeout(timeout)})
+   const timeout = window.FIELD_PUBLIC_READ_ONLY === true ? 45000 : 8000;
+   const request = fetch(path, {cache:'no-store', priority:path==='/api/live/session'?'high':'auto', signal:AbortSignal.timeout(timeout)})
     .then(response => {
      if (!response.ok) throw Error('Telemetry unavailable');
      return response.json();
@@ -49,9 +49,20 @@ function pollWhileVisible(task, interval, onReconnect = false) {
  const button=document.getElementById('menuToggle')||document.createElement('button');button.id='menuToggle';button.className='station-menu-button';button.type='button';button.setAttribute('aria-label','Open navigation');button.setAttribute('aria-expanded','false');button.setAttribute('aria-controls','mainNav');button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>';
  const brand=document.createElement('a');brand.className='station-brand';brand.href='/';brand.textContent='Field Station';
  let favicon=document.querySelector('link[rel=icon]');if(!favicon){favicon=document.createElement('link');favicon.rel='icon';document.head.append(favicon);}favicon.href='/favicon.png?v=exception-1';
- const modelHash=document.createElement('small');modelHash.className='station-model-hash';modelHash.textContent='Checking model…';brand.append(modelHash);let confirmedModelHash='';
+ const modelHash=document.createElement('small');modelHash.className='station-model-hash';modelHash.textContent='Checking model…';brand.append(modelHash);let confirmedModelHash='',modelConfirmedAt=null,modelUnavailableSince=null;
  function showModelStatus(hash,state){if(hash)confirmedModelHash=hash;modelHash.textContent=(confirmedModelHash?confirmedModelHash.slice(0,12):'Model')+(state==='live'?'':state==='error'?' · runtime error':' · status delayed');modelHash.title=state==='live'?confirmedModelHash:(confirmedModelHash?'Last confirmed model: '+confirmedModelHash+'. ':'')+(state==='error'?'Recognition reported an error.':'Waiting for a fresh runtime status.');}
- async function refreshModelHash(){if(document.hidden)return;try{const data=await stationTelemetry.read('/api/live/status');showModelStatus(data.active_model_hash||data.last_confirmed_model_hash,data.model_runtime_error?'error':data.active_model_hash?'live':'delayed');}catch{showModelStatus(null,'delayed');}}
+ async function refreshModelHash(){
+  if(document.hidden)return;
+  let data;
+  try{data=await stationTelemetry.read('/api/live/status');}catch{}
+  if(data?.model_runtime_error){modelConfirmedAt=null;modelUnavailableSince=null;showModelStatus(data.last_confirmed_model_hash,'error');return;}
+  if(data?.active_model_hash){
+   modelConfirmedAt=Date.now();modelUnavailableSince=null;showModelStatus(data.active_model_hash,'live');return;
+  }
+  if(modelUnavailableSince===null)modelUnavailableSince=Date.now();
+  if(Date.now()-(modelConfirmedAt??modelUnavailableSince)>=30000)showModelStatus(data?.last_confirmed_model_hash,'delayed');
+ }
+
  pollWhileVisible(refreshModelHash,10000);
  const title=document.createElement('span');title.className='station-page-title';title.textContent=titles[location.pathname]||({label:'Review detections',test:'Test model'}[new URLSearchParams(location.search).get('view')]||'Camera feed');
  const nav=document.getElementById('mainNav')||document.createElement('nav');nav.id='mainNav';nav.setAttribute('aria-label','Main navigation');nav.hidden=true;
@@ -71,20 +82,11 @@ function pollWhileVisible(task, interval, onReconnect = false) {
   const main=document.createElement('main');main.className='station-training-page';for(const el of [...document.body.childNodes])if(el!==header&&!(el.nodeType===1&&['SCRIPT','STYLE','LINK'].includes(el.tagName)))main.append(el);document.body.append(main);
  }
 })();
-// Keep the same manual-recording input and its session state across rotation and resize.
+// Compact camera controls use the same status and recording input after rotation.
 (()=>{
- const viewer=document.getElementById('liveViewer');
- if(!viewer)return;
+ if(!document.getElementById('liveViewer'))return;
  const compact=matchMedia('(max-width: 767px), (orientation: landscape) and (pointer: coarse) and (max-height: 540px)');
- const record=window.FIELD_PUBLIC_READ_ONLY===true ? null : viewer.querySelector('.session-control');
- const originalSlot=document.createComment('Manual recording controls');
- record?.before(originalSlot);
- function layout(){
-  document.body.classList.toggle('compact-camera',compact.matches);
-  if(!record)return;
-  if(compact.matches)viewer.append(record);
-  else if(record.parentNode===viewer)originalSlot.after(record);
- }
+ const layout=()=>document.body.classList.toggle('compact-camera',compact.matches);
  layout();
  compact.addEventListener('change',layout);
 })();
@@ -199,20 +201,88 @@ function pollWhileVisible(task, interval, onReconnect = false) {
  pollWhileVisible(poll,3000,true);
 })();
 
-// Capture controls stay private across the operator workspaces.
+// The operator camera switch and workspace buttons share the same capture state.
 (()=>{
- if(!['/label-videos','/models','/metrics'].includes(location.pathname)||window.FIELD_PUBLIC_READ_ONLY===true)return;
- const header=document.querySelector('.station-header');if(!header)return;
- const button=document.createElement('button');button.id='pauseCapture';button.type='button';button.className='station-train-button';button.style.marginLeft='0';button.style.whiteSpace='nowrap';button.textContent='Pause capture';button.disabled=true;
- header.insertBefore(button,document.getElementById('clearBacklog'));
- let paused=false,busy=false;
- function render(value,pending=false){paused=value;button.textContent=pending?(paused?'Pausing…':'Resuming…'):(paused?'Resume capture':'Pause capture');button.setAttribute('aria-pressed',String(paused));button.disabled=busy||pending;}
- async function poll(){if(busy)return;try{const r=await fetch('/api/live/capture',{cache:'no-store',signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error();const state=await r.json();render(state.capture_paused===true,state.pending===true);}catch{button.disabled=true;button.title='Waiting for capture status';}}
- button.onclick=async()=>{if(busy)return;busy=true;button.disabled=true;try{
-  const auth=await fetch('/api/labeled-frames/token',{cache:'no-store'});if(!auth.ok)throw Error('Station unavailable');const {token}=await auth.json();
-  const response=await fetch('/api/live/pause',{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify({paused:!paused}),signal:AbortSignal.timeout(65000)});const result=await response.json();if(!response.ok)throw Error(result.error||'Capture control failed');render(result.paused,result.pending);
-  window.stationNotifications.set('capturePauseNotice',result.pending?'Capture change requested. Waiting for the capture worker.':(result.paused?'Capture paused. Live preview stays on.':'Capture resumed.'));
- }catch(e){window.stationNotifications.set('capturePauseNotice',e.message,true);}finally{busy=false;await poll();}};
+ if(window.FIELD_PUBLIC_READ_ONLY===true)return;
+ const toggle=document.getElementById('autoCaptureToggle');
+ const workspace=['/label-videos','/models','/metrics'].includes(location.pathname);
+ if(!toggle&&!workspace)return;
+ const control=toggle||document.createElement('button');
+ const feedback=document.getElementById('autoCaptureFeedback');
+ if(toggle){
+  document.getElementById('autoCaptureControl').hidden=false;
+ }else{
+  const header=document.querySelector('.station-header');if(!header)return;
+  control.id='pauseCapture';control.type='button';control.className='station-train-button';
+  control.style.marginLeft='0';control.style.whiteSpace='nowrap';
+  header.insertBefore(control,document.getElementById('clearBacklog'));
+ }
+ let paused=null,pending=false,available=false,saving=false,revision=0,confirmedAt=null,requestedPause=null;
+ function render(value=paused,message=''){
+  const transition=message||(pending?(value?'Pausing…':'Resuming…'):'');
+  control.disabled=!available||saving||pending;
+  control.setAttribute('aria-busy',String(saving||pending));
+  if(toggle){
+   toggle.checked=value===false;
+   feedback.textContent=transition||(!available?'Waiting for capture status':'');
+  }else{
+   control.textContent=transition||(value?'Resume capture':'Pause capture');
+   control.setAttribute('aria-pressed',String(value===true));
+   control.title=available?'':'Waiting for capture status';
+  }
+ }
+ function accept(value,waiting){
+  if(typeof value!=='boolean')throw Error('Capture status unavailable');
+  paused=value;pending=waiting===true;available=true;confirmedAt=Date.now();
+  if(requestedPause===null)return;
+  if(value!==requestedPause){
+   window.stationNotifications.set('capturePauseNotice','Auto capture is still '+(value?'off':'on')+'. Try the switch again.',true);
+  }else if(pending){
+   window.stationNotifications.set('capturePauseNotice',value?'Pausing auto capture…':'Resuming auto capture…');
+   return;
+  }else{
+   window.stationNotifications.set('capturePauseNotice',value?'Auto capture paused.':'Auto capture resumed.');
+  }
+  requestedPause=null;
+ }
+ async function poll(){
+  if(saving)return;
+  const current=++revision;
+  try{
+   const response=await fetch('/api/live/capture',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+   if(!response.ok)throw Error('Capture status unavailable');
+   const state=await response.json();
+   if(current!==revision)return;
+   accept(state.capture_paused,state.pending);
+  }catch{
+   if(current!==revision)return;
+   if(confirmedAt===null||Date.now()-confirmedAt>=15000)available=false;
+  }
+  render();
+ }
+ async function setPaused(requested){
+  if(control.disabled||paused===null||requested===paused)return;
+  if(confirmedAt===null||Date.now()-confirmedAt>=15000){available=false;render();await poll();if(!available||pending||requested===paused)return;}
+  saving=true;revision++;requestedPause=requested;
+  render(requested,requested?'Pausing…':'Resuming…');
+  try{
+   const auth=await fetch('/api/labeled-frames/token',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+   if(!auth.ok)throw Error('Station unavailable');
+   const {token}=await auth.json();
+   const response=await fetch('/api/live/pause',{method:'POST',headers:{'Content-Type':'application/json','X-Lab-Token':token},body:JSON.stringify({paused:requested}),signal:AbortSignal.timeout(65000)});
+   const result=await response.json();
+   if(!response.ok)throw Error(result.error||'Capture control failed');
+   accept(result.paused,result.pending);
+  }catch{
+   available=false;confirmedAt=null;
+   window.stationNotifications.set('capturePauseNotice','Checking whether auto capture changed…');
+  }finally{
+   saving=false;render();await poll();
+  }
+ }
+ if(toggle)toggle.onchange=()=>setPaused(!toggle.checked);
+ else control.onclick=()=>setPaused(!paused);
+ render();
  pollWhileVisible(poll,5000,true);
 })();
 
@@ -475,7 +545,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
 })();
 
 // Aircraft radar and private center settings.
-if(window.FIELD_PUBLIC_READ_ONLY!==true){const script=document.createElement("script");script.src="/air-traffic.js?v=1";document.head.append(script);}
+if(window.FIELD_PUBLIC_READ_ONLY!==true){const script=document.createElement("script");script.src="/air-traffic.js?v=camera-status-row-1";document.head.append(script);}
 
 // Keep the original label in the accessibility tree and preserve the button's width.
 (() => {

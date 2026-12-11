@@ -24,7 +24,9 @@ body{padding-top:64px}body.live-mode{padding:0;overflow:hidden}
 #liveScreen{position:fixed;inset:0;z-index:1;margin:0;padding:0;border:0;border-radius:0;background:#020609;width:100vw;height:100vh;height:100dvh}
 #liveViewer{position:absolute;inset:0;width:100%;height:100%;min-height:0;display:flex;align-items:center;justify-content:center;border-radius:0;background:#020609}
 #liveStage{position:relative;flex:none;margin:0}#liveImage{display:block;width:100%;height:100%;object-fit:contain}#liveBoxes{inset:0}
-#liveStatus{position:fixed;top:64px;max-width:calc(100vw - 24px);left:50%;transform:translateX(-50%);margin:0;background:#0a151ca6;backdrop-filter:blur(12px);padding:6px 12px;border:1px solid #b0c4ce33;border-radius:20px;font-size:12px;z-index:3}
+#liveViewer>.rf-controls-column{position:absolute;top:64px;left:20px;right:auto;bottom:auto;width:250px;min-width:0;max-width:calc(100% - 40px);padding:0;margin:0;display:flex;flex-direction:column;z-index:4;text-align:left}
+@media(max-width:600px){#liveViewer>.rf-controls-column{left:10px;width:180px;max-width:calc(100% - 20px)}}
+#liveStatus{gap:7px;margin:0 0 8px;padding:0 0 8px;border-bottom:1px solid currentColor;color:inherit;font-size:11px;line-height:1.4;text-align:left}
 #liveRecordingBadge{top:70px;left:50%;transform:translateX(-50%);font-size:11px;padding:4px 9px;border-radius:20px}
 .session-control{position:absolute;left:max(18px,env(safe-area-inset-left));bottom:max(20px,env(safe-area-inset-bottom));z-index:4;display:flex;align-items:center;gap:12px;flex-wrap:wrap;max-width:230px;padding:12px 16px;background:#0a151cbb;border:1px solid #b0c4ce44;border-radius:15px;backdrop-filter:blur(16px);text-align:left;transition:opacity .2s}
 .session-control label{font-size:13px;font-weight:600;cursor:pointer}#sessionStatus{width:100%;font-size:10px;max-width:190px;overflow-wrap:anywhere}#sessionToggle{appearance:none;-webkit-appearance:none;position:relative;width:48px;height:28px;border:1px solid #8297a2;border-radius:16px;background:#42515b;padding:0;margin:0;cursor:pointer;transition:background .15s}
@@ -87,9 +89,12 @@ body.live-mode:has(.no-camera-signal) .station-header .station-page-title{border
 .live-stream-links{display:inline-flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;font-size:11px}
 .live-stream-links a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .ce5-control label{font-size:11px;font-weight:400;cursor:pointer}
-:is(#ce5Toggle,#liveStreamToggle){appearance:none;-webkit-appearance:none;position:relative;flex:none;width:32px;height:18px;margin:0;padding:0;border:1px solid currentColor;border-radius:999px;background:transparent;color:inherit;cursor:pointer}
-:is(#ce5Toggle,#liveStreamToggle):after{content:'';position:absolute;width:10px;height:10px;top:3px;left:3px;border-radius:50%;background:currentColor;transition:transform .15s}
-:is(#ce5Toggle,#liveStreamToggle):checked{background:currentColor}
-:is(#ce5Toggle,#liveStreamToggle):checked:after{background:#10191e;transform:translateX(14px)}
-:is(#ce5Toggle,#liveStreamToggle):disabled{opacity:.45;cursor:default}
-:is(#ce5Toggle,#liveStreamToggle):focus-visible{outline:2px solid currentColor;outline-offset:3px}
+:is(#ce5Toggle,#liveStreamToggle,#autoCaptureToggle){appearance:none;-webkit-appearance:none;position:relative;flex:none;width:32px;height:18px;margin:0;padding:0;border:1px solid currentColor;border-radius:999px;background:transparent;color:inherit;cursor:pointer}
+:is(#ce5Toggle,#liveStreamToggle,#autoCaptureToggle):after{content:'';position:absolute;width:10px;height:10px;top:3px;left:3px;border-radius:50%;background:currentColor;transition:transform .15s}
+:is(#ce5Toggle,#liveStreamToggle,#autoCaptureToggle):checked{background:currentColor}
+:is(#ce5Toggle,#liveStreamToggle,#autoCaptureToggle):checked:after{background:#10191e;transform:translateX(14px)}
+:is(#ce5Toggle,#liveStreamToggle,#autoCaptureToggle):disabled{opacity:.45;cursor:default}
+:is(#ce5Toggle,#liveStreamToggle,#autoCaptureToggle):focus-visible{outline:2px solid currentColor;outline-offset:3px}
+
+#autoCaptureControl > div{font-size:11px}
+#autoCaptureFeedback:not(:empty){display:block;margin-top:2px;font-size:10px}

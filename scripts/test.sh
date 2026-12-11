@@ -33,10 +33,11 @@ node scripts/test-live-requests.cjs
 
 "$PYTHON" -m unittest discover -s uap-lab -p 'test_no_signal.py'
 node uap-lab/test_live_controls.js
+node uap-lab/test_capture_switch.js
 node uap-lab/test_metrics_state.js
 node uap-lab/test_backlog_status.js
 
-"$PYTHON" -m unittest test_live.ManualSessionTests test_live.PreviewStorageIsolationTests
+"$PYTHON" -m unittest test_live.CaptureCommandTests test_live.ManualSessionTests test_live.PreviewStorageIsolationTests
 
 "$PYTHON" -m unittest discover -s uap-lab -p 'test_detection_library.py'
 
