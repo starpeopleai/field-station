@@ -71,20 +71,11 @@ function pollWhileVisible(task, interval, onReconnect = false) {
   const main=document.createElement('main');main.className='station-training-page';for(const el of [...document.body.childNodes])if(el!==header&&!(el.nodeType===1&&['SCRIPT','STYLE','LINK'].includes(el.tagName)))main.append(el);document.body.append(main);
  }
 })();
-// Keep the same manual-recording input and its session state across rotation and resize.
+// Compact camera controls use the same status and recording input after rotation.
 (()=>{
- const viewer=document.getElementById('liveViewer');
- if(!viewer)return;
+ if(!document.getElementById('liveViewer'))return;
  const compact=matchMedia('(max-width: 767px), (orientation: landscape) and (pointer: coarse) and (max-height: 540px)');
- const record=window.FIELD_PUBLIC_READ_ONLY===true ? null : viewer.querySelector('.session-control');
- const originalSlot=document.createComment('Manual recording controls');
- record?.before(originalSlot);
- function layout(){
-  document.body.classList.toggle('compact-camera',compact.matches);
-  if(!record)return;
-  if(compact.matches)viewer.append(record);
-  else if(record.parentNode===viewer)originalSlot.after(record);
- }
+ const layout=()=>document.body.classList.toggle('compact-camera',compact.matches);
  layout();
  compact.addEventListener('change',layout);
 })();
@@ -475,7 +466,7 @@ function pollWhileVisible(task, interval, onReconnect = false) {
 })();
 
 // Aircraft radar and private center settings.
-if(window.FIELD_PUBLIC_READ_ONLY!==true){const script=document.createElement("script");script.src="/air-traffic.js?v=1";document.head.append(script);}
+if(window.FIELD_PUBLIC_READ_ONLY!==true){const script=document.createElement("script");script.src="/air-traffic.js?v=camera-status-row-1";document.head.append(script);}
 
 // Keep the original label in the accessibility tree and preserve the button's width.
 (() => {

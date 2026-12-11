@@ -56,14 +56,12 @@
 .air-radar-radius{position:absolute;bottom:100%;left:0;width:100%;text-align:center;font-size:9px;line-height:1.2;margin-bottom:4px;pointer-events:none}
 
 /* Camera controls sit beneath the global header, separate from telemetry. */
-#liveViewer>.rf-controls-column{position:absolute;left:20px;right:auto;bottom:auto;width:250px;min-width:0;max-width:calc(100% - 40px);padding:0;margin:0;display:flex;flex-direction:column;z-index:4;text-align:left}
 #liveTelemetry{width:1084px}
 #liveTelemetry>.rf-overlay{width:528px;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:46px 277px;column-gap:28px}
 #liveTelemetry .rf-heading{grid-column:1 / -1;grid-row:1}
 #liveTelemetry #rfNarrow{grid-column:1;grid-row:2}
 #liveTelemetry #rfWide{grid-column:2;grid-row:2}
 @media(max-width:600px){
- #liveViewer>.rf-controls-column{left:10px;width:180px;max-width:calc(100% - 20px)}
  #liveTelemetry>.rf-overlay{width:min(376px,calc(100vw - 20px));grid-template-rows:50px 200px;column-gap:16px}
 }
 
@@ -75,4 +73,4 @@
 .waterfall-toolbar{display:flex;justify-content:space-between;align-items:center}
 .waterfall-toolbar button,.waterfall-toolbar select{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:3px;padding:5px 8px}
 .waterfall-toolbar select option{color:#111;background:white}
-#liveViewer.waterfall-expanded :is(#liveTelemetry,.camera-launch-weather,.rf-controls-column,#liveStatus){visibility:hidden}
+#liveViewer.waterfall-expanded :is(#liveTelemetry,.camera-launch-weather,.rf-controls-column){visibility:hidden}
