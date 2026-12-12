@@ -162,9 +162,8 @@ body.live-mode.compact-camera {
   transform: translateX(-50%); width: max-content !important; max-width: calc(100% - 32px);
   align-items: center; gap: 8px; padding: 0; border: 0; background: none !important;
 }
-.live-mode.compact-camera #cameraControls > :not(#liveStatus, #autoCaptureControl, .session-control) { display: none !important; }
+.live-mode.compact-camera #cameraControls > :not(#liveStatus, .session-control) { display: none !important; }
 .live-mode.compact-camera #cameraControls #liveStatus { margin: 0; padding: 0; border: 0; }
-.live-mode.compact-camera #autoCaptureControl { align-self: stretch; min-width: 132px; margin: 0; padding: 0; border: 0; }
 .live-mode.compact-camera #cameraControls .session-control {
   position: static; display: grid; place-items: center; width: auto; max-width: none;
   margin: 0; padding: 0; gap: 0; border: 0; background: none; opacity: 1; pointer-events: auto;
