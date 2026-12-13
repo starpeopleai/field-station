@@ -34,3 +34,6 @@ data
 vendor
 
 notifications/outbox/
+/uap-lab/recognition/track_sweep.dylib
+/uap-lab/recognition/track_two.dylib
+/uap-lab/recognition/_direct_rows*.so
