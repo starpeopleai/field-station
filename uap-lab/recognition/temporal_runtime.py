@@ -1,9 +1,34 @@
 """Every-observation temporal features from explicit measured native frames."""
 import json,math
 from pathlib import Path
+import cv2
 import numpy as np
-from temporal_model import FEATURES, moving_track
+from temporal_model import FEATURES, moving_track, shape_descriptor
 from temporal_features_fast import feature_window
+
+def add_shape_descriptors(image, observations):
+    """Normalize native grayscale crops together, preserving the training descriptor."""
+    if len(observations) < 3 or image.ndim != 2 or image.dtype != np.uint8:
+        for obs in observations:
+            x, y, w, h = obs['box']
+            obs['shape_descriptor'] = shape_descriptor(image[y:y+h, x:x+w])
+        return
+
+    # Bound temporary arrays independently of the number of proposals in a frame.
+    batch_size = 128
+    for start in range(0, len(observations), batch_size):
+        batch = observations[start:start+batch_size]
+        small = np.empty((len(batch), 8, 8), dtype=np.uint8)
+        for obs, dest in zip(batch, small):
+            x, y, w, h = obs['box']
+            cv2.resize(image[y:y+h, x:x+w], (8, 8), dst=dest, interpolation=cv2.INTER_AREA)
+
+        # For 64 uint8 samples, centering and the sum of squares are exact in float64.
+        rows = small.reshape(len(batch), 64).astype(np.float64)
+        rows -= rows.mean(axis=1, keepdims=True)
+        rows /= np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-12)
+        for obs, descriptor in zip(batch, rows.tolist()):
+            obs['shape_descriptor'] = descriptor
 
 class TemporalRuntime:
     def __init__(self,path):
