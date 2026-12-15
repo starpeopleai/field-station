@@ -23,8 +23,14 @@ def _export_event(root,path,event):
     folder=lab.STATION/'sessions'/event['session_id']
     if (folder/'manifest.json').exists():
         event.update(state='exported',exported_epoch=time.time());atomic(path,event);return
-    generation=root/event['generation'];entries=[json.loads(line) for line in (generation/'segments-index.jsonl').read_text().splitlines()]
-    relevant=[s for s in entries if s['end']>event['start_pts'] and s['start']<event['end_pts']]
+    generation=root/event['generation']
+    # Validate the entire index before exporting, but retain only the event window.
+    relevant=[]
+    with (generation/'segments-index.jsonl').open() as index:
+        for line in index:
+            segment=json.loads(line)
+            if segment['end']>event['start_pts'] and segment['start']<event['end_pts']:
+                relevant.append(segment)
     if not relevant:return
     if sustained and (relevant[0]['start']>event['start_pts']+.05 or any(b['start']-a['end']>.05 for a,b in zip(relevant,relevant[1:]))):
         raise ValueError('Sustained event source has a gap; keeping the original segments for recovery')
