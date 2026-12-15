@@ -10,6 +10,32 @@ import numpy as np
 from PIL import Image
 from motion_trigger import MotionTrigger, motion_array, motion_score, changed_regions, annotate_motion, validate_polygon, region_geometry
 
+
+class ChangedRegionsTests(TestCase):
+    def test_diagonal_runs_join_at_edges_but_not_across_empty_rows(self):
+        mask=np.zeros((7,16),dtype=bool)[:,::2]
+        mask[0,:2]=mask[0,-2:]=True
+        mask[1,2:6]=True
+        mask[3,2:6]=True
+        mask[6,-2:]=True  # Below the three-pixel minimum.
+        self.assertEqual(changed_regions(mask),[
+            dict(left=0,top=0,right=8,bottom=2,pixels=8),
+            dict(left=2,top=3,right=6,bottom=4,pixels=4),
+        ])
+
+    def test_equal_size_limit_keeps_first_twenty_in_row_order(self):
+        mask=np.zeros((84,1),dtype=bool)
+        for y in range(1,84,4):mask[y:y+3]=True
+        self.assertEqual(changed_regions(mask),[
+            dict(left=0,top=y,right=1,bottom=y+3,pixels=3)
+            for y in range(1,80,4)
+        ])
+
+    def test_empty_masks_have_no_regions(self):
+        for shape in ((0,8),(8,0),(32,64)):
+            self.assertEqual(changed_regions(np.zeros(shape,dtype=bool)),[])
+
+
 class MotionTests(TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()

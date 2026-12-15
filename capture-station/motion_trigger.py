@@ -188,8 +188,15 @@ def changed_regions(mask):
         while parents[i]!=i:
             parents[i]=parents[parents[i]];i=parents[i]
         return i
-    for y,row in enumerate(mask):
-        edges=np.flatnonzero(np.diff(np.pad(row.astype(np.int8),(1,1))))
+    # Skip empty rows but never connect runs across a gap. Keep zero sentinels
+    # on both ends so runs touching either image edge still have two bounds.
+    padded=np.zeros(mask.shape[1]+2,dtype=np.int8)
+    previous_y=-1
+    for y in np.flatnonzero(mask.any(axis=1)).tolist():
+        if y!=previous_y+1:previous=[]
+        previous_y=y
+        padded[1:-1]=mask[y]
+        edges=np.flatnonzero(padded[1:]!=padded[:-1])
         current=[];j=0
         for left,right in zip(edges[::2],edges[1::2]):
             left,right=int(left),int(right)
