@@ -66,6 +66,39 @@ class MotionTests(unittest.TestCase):
   self.assertEqual(boxes,[[0,0,3,3],[23,10,4,4],[57,37,3,3]])
   self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=3))
 
+ def test_local_blurs_include_outermost_pixel_needed_by_erosion(self):
+  frame=np.full((40,80),100,np.uint8)
+  # The only surviving change is at (21,21). The stripe eight pixels
+  # away raises soft detail at x=20 from 4 to the threshold of 5.
+  frame[:,13]=255
+  frame[20:22,20]=96
+  frame[20:22,21]=94
+  base=frame.copy()
+  base[20:22,20:22]+=8
+  detector=NativeMotion()
+  detector.update(base,0)
+  with patch.object(cv2,'GaussianBlur',wraps=cv2.GaussianBlur) as blur:
+   boxes,status=detector.update(frame,1/60)
+   self.assertEqual([call.args[0].shape for call in blur.call_args_list],[(17,17),(17,17)])
+  self.assertEqual(boxes,[[20,20,4,4]])
+  self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=1))
+
+ def test_local_motion_matches_full_frame_at_clipped_edges(self):
+  base=np.random.default_rng(42).integers(96,105,(73,101),dtype=np.uint8)
+  local,full=NativeMotion(),NativeMotion()
+  for detector in (local,full):
+   detector.update(base,0)
+  for i,(y,x) in enumerate([(0,0),(1,83),(60,84),(60,0),(30,37)],1):
+   frame=base.copy()
+   frame[y:y+4,x:x+5]=70
+   frame[y+7:y+13,x+10:x+17]=130
+   pts=i*1001/60000
+   with patch.object(cv2,'boundingRect',return_value=(0,0,101,73)):
+    expected=full.update(frame,pts)
+   self.assertEqual(local.update(frame,pts),expected)
+   self.assertEqual(local.last_pts,pts)
+   np.testing.assert_array_equal(local.background,full.background)
+
  def test_empty_mask_keeps_exposure_trigger_and_advances_background(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)

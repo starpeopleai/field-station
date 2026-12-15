@@ -23,14 +23,22 @@ class NativeMotion:
         changed=cv2.erode(cv2.compare(difference,8,cv2.CMP_GE),kernel)
         if not cv2.hasNonZero(changed):
             return [],dict(warming=False,global_change=global_change,candidate_count=0)
+        # Only surviving changes can contribute to the intersection. Include
+        # the 15x15 blur radius plus one pixel for the 2x2 edge erosion.
+        x,y,bw,bh=cv2.boundingRect(changed)
+        pad=7+1
+        region=np.s_[max(0,y-pad):y+bh+pad,max(0,x-pad):x+bw+pad]
+        local=gray[region]
         # Fine edges alone disappear with modest motion blur. A second local
         # contrast scale preserves compact soft silhouettes without treating
         # broad cloud gradients or exposure changes as objects.
-        fine_detail=cv2.absdiff(gray,cv2.GaussianBlur(gray,(5,5),1))
-        soft_detail=cv2.absdiff(gray,cv2.GaussianBlur(gray,(15,15),3))
+        fine_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(5,5),1))
+        soft_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(15,15),3))
         detail=cv2.max(fine_detail,soft_detail)
         edges=cv2.erode(cv2.compare(detail,5,cv2.CMP_GE),kernel)
-        mask=cv2.bitwise_and(changed,edges)
+        # Keep the full mask for dilation and component ordering.
+        mask=changed
+        cv2.bitwise_and(mask[region],edges,dst=mask[region])
         # Dilation cannot create foreground in an empty mask. A uniform
         # exposure change can still trigger capture without any boxes.
         if cv2.hasNonZero(mask):
