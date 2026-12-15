@@ -24,18 +24,34 @@ jobs:
           UAP_LAB_DATA: ${{ runner.temp }}/review-performance-tests
           PYTHONPATH: uap-lab:uap-lab/recognition:capture-station:shared
         run: python -m unittest test_review_cache_io test_review_leases test_provisional_queue test_dashboard_reports test_qualification_current test_review_model_metrics
-      - name: Archive evidence regression tests
-        env:
-          UAP_LAB_DATA: ${{ runner.temp }}/archive-evidence-tests
-          PYTHONPATH: uap-lab:capture-station
-        run: |
-          command -v ffmpeg >/dev/null || brew install ffmpeg
-          export FFMPEG="$(command -v ffmpeg)" FFPROBE="$(command -v ffprobe)"
-          python -m unittest uap-lab/test_video_tags.py uap-lab/test_archive_exports.py capture-station/test_internet_archive.py capture-station/test_archive_policy.py capture-station/test_stills_archive.py uap-lab/test_video_trim.py
       - name: Compile Swift worker for Intel and Apple Silicon
         run: |
           swiftc uap-lab/recognition/crop_worker.swift -o "$RUNNER_TEMP/crop_worker"
           swiftc -target arm64-apple-macosx15.0 uap-lab/recognition/crop_worker.swift -o "$RUNNER_TEMP/crop_worker-arm64"
+
+  # Use packaged FFmpeg and FFprobe without rebuilding Homebrew on Intel macOS.
+  archive-evidence:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install FFmpeg and FFprobe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
+          ffprobe -version
+      - run: python -m pip install -r requirements.txt
+      - name: Archive evidence regression tests
+        env:
+          FFMPEG: /usr/bin/ffmpeg
+          FFPROBE: /usr/bin/ffprobe
+          UAP_LAB_DATA: ${{ runner.temp }}/archive-evidence-tests
+          PYTHONPATH: uap-lab:capture-station
+        run: |
+          python -m unittest uap-lab/test_video_tags.py uap-lab/test_archive_exports.py capture-station/test_internet_archive.py capture-station/test_archive_policy.py capture-station/test_stills_archive.py uap-lab/test_video_trim.py
 
   model-learning:
     runs-on: ubuntu-latest
