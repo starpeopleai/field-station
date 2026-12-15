@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 import zipfile
 from PIL import Image,ImageDraw
+from boxed_frames import sync_boxed
 from boxed_review import BoxedReview
 from object_analysis import ObjectAnalysis
 from classification_labels import effective_classification
@@ -93,6 +94,141 @@ class BoxedReviewTests(TestCase):
         self.assertTrue((package/f'motion-{self.eid}-boxed.jpg').exists())
         self.assertNotEqual((package/f'motion-{self.eid}-boxed.jpg').stat().st_ino,(self.folder/f'motion-{self.eid}-boxed.jpg').stat().st_ino)
         with zipfile.ZipFile(io.BytesIO(self.review.export_training())) as z:self.assertNotIn('anomalous',json.loads(z.read('classes.json')))
+
+    def test_anomalous_save_survives_unrelated_invalid_shape_and_source_expiry(self):
+        other='0000000000000001'
+        key=self.key.replace(self.eid,other)
+        collection=self.review.collection
+        (collection/key).write_bytes(b'other boxed frame')
+        save(self.folder/'motion-events.json',[dict(self.event,id=other),self.event])
+        sync_boxed(self.data)
+        path=collection/'classification-index.json'
+        index=load(path)
+        index[key]['shapes']=42
+        save(path,index)
+
+        body=self.body();body['regions'][0]['object']='anomalous'
+        result=self.review.save_review(body)
+        self.assertEqual(result['state'],'saved')
+        self.assertFalse(result['training_ready'])
+        self.assertEqual(load(path)[key],dict(objects=['unknown'],shapes=['round']))
+        self.assertEqual(load(path)[self.key],dict(objects=['anomalous'],shapes=['round']))
+        package=self.data/'anomalous'/(self.sid+'--'+self.eid)
+        images=list(self.folder.glob(f'motion-{self.eid}-*'))
+        self.assertEqual(len(images),5)
+        def check_evidence():
+            self.assertEqual(load(package/'event.json')['human_review'],result['human_review'])
+            for source in images:
+                copy=package/source.name
+                self.assertEqual(copy.read_bytes(),source.read_bytes())
+                self.assertEqual(copy.stat().st_mtime_ns,source.stat().st_mtime_ns)
+                self.assertNotEqual(copy.stat().st_ino,source.stat().st_ino)
+        check_evidence()
+        for suffix in ('before','after'):
+            (package/f'motion-{self.eid}-{suffix}.jpg').unlink()
+            save(path,index)
+            sync_boxed(self.data)
+            check_evidence()
+        expected={p.name:p.read_bytes() for p in package.iterdir()}
+        for source in images:source.unlink()
+        (self.folder/'motion-events.json').unlink()
+        sync_boxed(self.data)
+        self.assertEqual({p.name:p.read_bytes() for p in package.iterdir()},expected)
+        self.assertEqual(load(path)[self.key]['objects'],['anomalous'])
+
+    def test_ambiguous_copy_keeps_its_index_entry_without_blocking_other_reviews(self):
+        collection=self.review.collection
+        other=self.key.replace(self.eid,'0000000000000001')
+        (collection/other).write_bytes(b'other boxed frame')
+        sync_boxed(self.data)
+        path=collection/'classification-index.json'
+        index=load(path)
+        index[other]['shapes']=42
+        save(path,index)
+        body=self.body();body['regions'][0]['object']='anomalous'
+        self.assertEqual(self.review.save_review(body)['state'],'saved')
+        self.assertEqual(load(path)[other],index[other])
+        self.assertEqual(load(path)[self.key]['objects'],['anomalous'])
+        before=self.data/'anomalous'/(self.sid+'--'+self.eid)/f'motion-{self.eid}-before.jpg'
+        before.unlink()
+        with self.assertRaisesRegex(ValueError,'Invalid classification'):
+            sync_boxed(self.data)
+        self.assertEqual(before.read_bytes(),(self.folder/before.name).read_bytes())
+        self.assertEqual((collection/'classified/shapes/unreviewed'/other).read_bytes(),b'other boxed frame')
+        self.assertEqual(load(path)[other],index[other])
+
+    def test_null_entry_cannot_hide_old_copies_on_correction_or_expiry(self):
+        self.review.save_review(self.body())
+        collection=self.review.collection
+        path=collection/'classification-index.json'
+        save(path,{self.key:None})
+        old=[collection/'classified'/label/self.key for label in ('objects/bird','shapes/round')]
+        original=[p.read_bytes() for p in old]
+        body=self.body()
+        body['regions'][0].update(object='anomalous',shape='elongated')
+        package=self.data/'anomalous'/(self.sid+'--'+self.eid)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError,'Invalid classification'):
+                self.review.save_review(body)
+            self.assertEqual(load(path),{self.key:None})
+            self.assertEqual([p.read_bytes() for p in old],original)
+            self.assertEqual(self.review.listing({})['items'][0]['labels'],['anomalous'])
+            self.assertEqual(load(package/'event.json')['human_review']['regions'],body['regions'])
+        evidence={p.name:p.read_bytes() for p in package.iterdir()}
+        self.assertEqual(len(evidence),6)
+        for source in self.folder.glob('motion-*'):source.unlink()
+        with self.assertRaisesRegex(ValueError,'Invalid classification'):
+            sync_boxed(self.data)
+        self.assertEqual(load(path),{self.key:None})
+        self.assertEqual([p.read_bytes() for p in old],original)
+        self.assertEqual({p.name:p.read_bytes() for p in package.iterdir()},evidence)
+
+    def test_falsey_entries_without_events_recover_only_without_conflicts(self):
+        collection=self.review.collection
+        key=self.key.replace(self.eid,'0000000000000001')
+        (collection/key).write_bytes(b'boxed only')
+        sync_boxed(self.data)
+        path=collection/'classification-index.json'
+        conflict=collection/'classified/shapes/round'/key
+        for value in (None,False,0,[],'',{}):
+            with self.subTest(entry=value):
+                index=load(path)
+                index[key]=value
+                save(path,index)
+                conflict.write_bytes(b'keep')
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError,'Invalid classification'):
+                        sync_boxed(self.data)
+                    self.assertEqual(load(path),index)
+                    self.assertEqual(conflict.read_bytes(),b'keep')
+                    items=self.review.listing({'object':['unknown']})['items']
+                    self.assertEqual([item['key'] for item in items],[self.key,key])
+                    self.assertEqual(items[1]['labels'],['unknown'])
+                conflict.unlink()
+                copies=[collection/'classified'/label/key for label in ('objects/unknown','shapes/unreviewed')]
+                for copy in copies:copy.unlink()
+                for _ in range(2):
+                    sync_boxed(self.data)
+                    self.assertEqual(load(path)[key],dict(objects=['unknown'],shapes=['unreviewed']))
+                    self.assertEqual(self.review.listing({})['items'][1]['labels'],['unknown'])
+                    for copy in copies:self.assertEqual(copy.read_bytes(),b'boxed only')
+
+    def test_classification_symlink_error_still_preserves_evidence(self):
+        sync_boxed(self.data)
+        collection=self.review.collection
+        path=collection/'classification-index.json'
+        previous=path.read_bytes()
+        link=collection/'classified/objects/anomalous'/self.key
+        link.symlink_to(collection/self.key)
+        body=self.body();body['regions'][0]['object']='anomalous'
+        with self.assertRaisesRegex(ValueError,'symlink'):
+            self.review.save_review(body)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(path.read_bytes(),previous)
+        package=self.data/'anomalous'/(self.sid+'--'+self.eid)
+        self.assertEqual(load(package/'event.json')['human_review']['regions'][0]['object'],'anomalous')
+        self.assertEqual((package/f'motion-{self.eid}-before.jpg').read_bytes(),
+                         (self.folder/f'motion-{self.eid}-before.jpg').read_bytes())
 
     def test_source_video_local_and_event_preview_links(self):
         manifest=load(self.folder/'manifest.json');manifest['started_epoch']=100

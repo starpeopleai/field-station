@@ -49,6 +49,26 @@ def copy_boxed(source,destination):
 
 OBJECTS={'bird','airplane','other_animal','insect','balloon','star','satellite','shooting_star','vehicle','drone','cloud','anomalous','unknown','no_object'}
 SHAPES={'round','elongated','irregular','too_small','unresolved','unreviewed'}
+DIMENSIONS=(('objects',OBJECTS),('shapes',SHAPES))
+
+
+def removal_labels(target,name,old,entry):
+    """Return prior memberships, or None if replacing this entry risks losing track of copies."""
+    if not isinstance(entry,dict):return None
+    labels={}
+    for dimension,categories in DIMENSIONS:
+        current=entry.get(dimension)
+        if not isinstance(current,(list,str,dict)):return None
+        prior=old.get(dimension) if isinstance(old,dict) else None
+        # Strings and mappings have the same membership semantics used to
+        # restore legacy copies. Only scan other paths for unreadable labels.
+        if not isinstance(prior,(list,str,dict)):
+            folder=target/'classified'/dimension
+            if any((folder/label/name).exists() for label in categories if label not in current):
+                return None
+            prior=[]
+        labels[dimension]=prior
+    return labels
 
 
 def organize_classified(target,data):
@@ -56,8 +76,8 @@ def organize_classified(target,data):
     index_path=target/'classification-index.json'
     try:previous=json.loads(index_path.read_text())
     except (FileNotFoundError,ValueError):previous={}
-    index={};cache={}
-    for dimension,categories in (('objects',OBJECTS),('shapes',SHAPES)):
+    index={};cache={};invalid=set()
+    for dimension,categories in DIMENSIONS:
         for label in categories:
             for folder in (target/'classified',target/'classified'/dimension,target/'classified'/dimension/label):
                 if folder.is_symlink():raise ValueError('Classification folders must not be symlinks')
@@ -71,25 +91,48 @@ def organize_classified(target,data):
             except (FileNotFoundError,ValueError,KeyError):cache[sid]={}
         event=cache[sid].get(eid,{})
         c=effective_classification(event)
-        old=previous.get(source.name,{})
+        old=previous.get(source.name)
         if c.get('state')=='completed':
             objects={r.get('object',{}).get('label','unknown') for r in c.get('regions',[])} & OBJECTS
             shapes={r.get('shape',{}).get('label','unresolved') for r in c.get('regions',[])} & SHAPES
             entry=dict(objects=sorted(objects or ({'no_object'} if event.get('human_review',{}).get('no_object') else {'unknown'})),shapes=sorted(shapes or {'unresolved'}))
         else:entry=old or dict(objects=['unknown'],shapes=['unreviewed'])
+        # Only a new key has no prior memberships. Even an explicit null
+        # can have copies left over from an earlier classification.
+        if source.name in previous:prior=removal_labels(target,source.name,old,entry)
+        else:prior=dict(objects=[],shapes=[])
+        if prior is None:
+            index[source.name]=old
+            invalid.add(source.name)
+            continue
         index[source.name]=entry
-        for dimension,categories in (('objects',OBJECTS),('shapes',SHAPES)):
+        for dimension,categories in DIMENSIONS:
+            current=entry[dimension]
             for label in categories:
+                if label not in current and label not in prior[dimension]:continue
                 directory=target/'classified'/dimension/label
                 destination=directory/source.name
-                if label in entry[dimension]:copy_boxed(source,destination)
-                elif destination.exists() and label in old.get(dimension,[]):
+                if label in current:copy_boxed(source,destination)
+                elif destination.exists():
                     if destination.is_symlink():raise ValueError('Classification image must not be a symlink')
                     destination.unlink(missing_ok=True)
     if index!=previous:
         with tempfile.NamedTemporaryFile('w',dir=target,prefix='.classification-',delete=False) as output:
             output.write(json.dumps(index,indent=1)+'\n');temporary=Path(output.name)
         temporary.replace(index_path)
+    return invalid
+
+
+def sync_collections(data,review_key=None):
+    """Report unresolved entries on full sync, or when they affect the review being saved."""
+    from anomalous_events import sync_anomalous
+    try:
+        invalid=organize_classified(data/'boxed-frames',data)
+    finally:
+        # Preserve independent evidence even if classified folders need repair.
+        sync_anomalous(data)
+    if invalid and (review_key is None or review_key in invalid):
+        raise ValueError('Invalid classification index entry')
 
 
 def sync_boxed(data):
@@ -103,9 +146,7 @@ def sync_boxed(data):
             if not BOXED.fullmatch(source.name):continue
             try:copied+=copy_boxed(source,target/(folder.name+'--'+source.name))
             except FileNotFoundError:continue
-    organize_classified(target,data)
-    from anomalous_events import sync_anomalous
-    sync_anomalous(data)
+    sync_collections(data)
     return copied
 
 
