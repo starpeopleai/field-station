@@ -213,6 +213,41 @@ class QueueTests(unittest.TestCase):
   (examples/('b'*32)/'review.json').unlink()
   self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='not_anomalous')])
 
+ def test_status_recovers_reviews_and_receipts_from_malformed_stale_index(self):
+  root=self.data/'email-reviews';manifest=root/'training-manifest.json';examples=root/'examples'
+  item=dict(id='a'*32,kind='detection',request_id='b'*32,pending_label='cloud')
+  # A distinct sample ID requires recovery, even with the direct-save lookup.
+  record=dict(event_id=item['id'],sample_id='c'*32,human_confirmed=True,label='not_anomalous')
+  path=examples/record['sample_id']/'review.json';path.parent.mkdir(parents=True)
+  path.write_text(json.dumps(record))
+  digest=hashlib.sha256(('station_web_review:quick-label:'+item['request_id']).encode()).hexdigest()
+  (root/'history').mkdir();(root/'history'/(digest+'.json')).write_text(json.dumps(record))
+  stamp=examples.stat().st_mtime_ns-10**9
+  for rows in ([None],None,[dict(event_id=[])]):
+   with self.subTest(rows=rows):
+    manifest.write_text(json.dumps(dict(examples=rows)))
+    os.utime(manifest,ns=(stamp,stamp))
+    status=label_queue.review_status(self.data,[item])
+    self.assertEqual(status,dict(reviewed=[item],confirmed=[dict(item,label='not_anomalous')],
+                                 acknowledged=[dict(id=item['id'],kind='detection',request_id=item['request_id'])]))
+
+ def test_status_recovers_sample_saved_during_manifest_read(self):
+  root=self.data/'email-reviews';manifest=root/'training-manifest.json';examples=root/'examples'
+  examples.mkdir(parents=True);manifest.write_text('{"examples":[]}')
+  item=dict(id='a'*32,kind='detection')
+  record=dict(event_id=item['id'],sample_id='b'*32,human_confirmed=True,label='anomalous')
+  original=label_queue.read
+  def save_during_read(path,default=None):
+   value=original(path,default)
+   if path==manifest:
+    folder=examples/record['sample_id'];folder.mkdir()
+    (folder/'review.json').write_text(json.dumps(record))
+    stamp=manifest.stat().st_mtime_ns+10**9
+    os.utime(examples,ns=(stamp,stamp))
+   return value
+  with unittest.mock.patch.object(label_queue,'read',side_effect=save_during_read):
+   self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='anomalous')])
+
  def test_status_retries_unreadable_manifest_and_matches_only_requested_events(self):
   root=self.data/'email-reviews';manifest=root/'training-manifest.json'
   item=dict(id='a'*32,kind='detection')

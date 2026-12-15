@@ -263,6 +263,8 @@ def review_status(data, items):
  requested=frozenset(item['id'] for item in items if item['kind']=='detection')
  try:
   stat=manifest.stat()
+  # Skip stale rows before extracting IDs, then catch saves during the read.
+  if examples.stat().st_mtime_ns>stat.st_mtime_ns:raise ValueError('Stale index')
   version=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
   samples=_manifest_samples(manifest,version,requested)
   if examples.stat().st_mtime_ns>stat.st_mtime_ns:raise ValueError('Stale index')
