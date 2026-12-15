@@ -13,20 +13,28 @@ class NativeMotion:
             self.background=gray.astype(np.float32)
             return [],dict(warming=True,global_change=False)
         difference=cv2.absdiff(gray,cv2.convertScaleAbs(self.background))
+        # The background is updated for every real frame, never a sampled preview.
+        cv2.accumulateWeighted(gray,self.background,.04)
+        h,w=gray.shape;boxes=[]
+        global_change=bool(np.count_nonzero(difference>15)>w*h*.2)
+        # Erosion distributes over intersection. If no changed pixels survive
+        # the opening's erosion, neither detail scale can contribute a box.
+        kernel=np.ones((2,2),np.uint8)
+        changed=cv2.erode(cv2.compare(difference,8,cv2.CMP_GE),kernel)
+        if not cv2.hasNonZero(changed):
+            return [],dict(warming=False,global_change=global_change,candidate_count=0)
         # Fine edges alone disappear with modest motion blur. A second local
         # contrast scale preserves compact soft silhouettes without treating
         # broad cloud gradients or exposure changes as objects.
         fine_detail=cv2.absdiff(gray,cv2.GaussianBlur(gray,(5,5),1))
         soft_detail=cv2.absdiff(gray,cv2.GaussianBlur(gray,(15,15),3))
         detail=cv2.max(fine_detail,soft_detail)
-        # The background is updated for every real frame, never a sampled preview.
-        cv2.accumulateWeighted(gray,self.background,.04)
-        mask=cv2.bitwise_and(cv2.compare(difference,8,cv2.CMP_GE),cv2.compare(detail,5,cv2.CMP_GE))
-        mask=cv2.morphologyEx(mask,cv2.MORPH_OPEN,np.ones((2,2),np.uint8))
-        h,w=gray.shape;boxes=[]
+        edges=cv2.erode(cv2.compare(detail,5,cv2.CMP_GE),kernel)
+        mask=cv2.bitwise_and(changed,edges)
         # Dilation cannot create foreground in an empty mask. A uniform
         # exposure change can still trigger capture without any boxes.
         if cv2.hasNonZero(mask):
+            mask=cv2.dilate(mask,kernel)
             mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
             _,_,stats,_=cv2.connectedComponentsWithStats(mask,8)
             for x,y,bw,bh,area in stats[1:]:
@@ -34,4 +42,4 @@ class NativeMotion:
                 # Size alone cannot distinguish a cloud from a nearby bird. Keep
                 # coherent large silhouettes for classification, just like small ones.
                 boxes.append([int(x),int(y),int(bw),int(bh)])
-        return boxes,dict(warming=False,global_change=bool(np.count_nonzero(difference>15)>w*h*.2),candidate_count=len(boxes))
+        return boxes,dict(warming=False,global_change=global_change,candidate_count=len(boxes))

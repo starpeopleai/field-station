@@ -39,6 +39,33 @@ class MotionTests(unittest.TestCase):
   for i in range(30):
    boxes,_=detector.update(np.full((360,640),80+i*3,np.uint8),i/60)
    self.assertEqual(boxes,[])
+ def test_isolated_changes_skip_blurs_but_keep_exposure_and_state(self):
+  detector=NativeMotion()
+  base=np.full((32,48),100,np.uint8)
+  detector.update(base,0)
+  frame=base.copy()
+  frame[1::2,1::2]=116  # Over 20% changed, but no 2x2 block survives.
+  with patch.object(cv2,'GaussianBlur',wraps=cv2.GaussianBlur) as blur:
+   self.assertEqual(detector.update(frame,.06),([],dict(warming=False,global_change=True,candidate_count=0)))
+   blur.assert_not_called()
+  expected=base.astype(np.float32)
+  cv2.accumulateWeighted(frame,expected,.04)
+  np.testing.assert_array_equal(detector.background,expected)
+  self.assertEqual(detector.last_pts,.06)
+
+ def test_change_threshold_and_opening_at_image_borders(self):
+  detector=NativeMotion()
+  frame=np.full((40,60),100,np.uint8)
+  detector.update(frame,0)
+  # OpenCV's default erosion border lets the top-left pixel survive alone.
+  frame[0,0]=108
+  frame[10:12,23:25]=108
+  frame[20:22,40:42]=107
+  frame[-3:-1,-3:-1]=108
+  boxes,status=detector.update(frame,1/60)
+  self.assertEqual(boxes,[[0,0,3,3],[23,10,4,4],[57,37,3,3]])
+  self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=3))
+
  def test_empty_mask_keeps_exposure_trigger_and_advances_background(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)
