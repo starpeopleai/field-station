@@ -71,7 +71,9 @@ def organize_classified(target,data):
             except (FileNotFoundError,ValueError,KeyError):cache[sid]={}
         event=cache[sid].get(eid,{})
         c=effective_classification(event)
-        old=previous.get(source.name,{})
+        old=previous.get(source.name)
+        if old is None:old={}
+        if not isinstance(old,dict):raise ValueError('Invalid classification index entry')
         if c.get('state')=='completed':
             objects={r.get('object',{}).get('label','unknown') for r in c.get('regions',[])} & OBJECTS
             shapes={r.get('shape',{}).get('label','unresolved') for r in c.get('regions',[])} & SHAPES
@@ -79,10 +81,11 @@ def organize_classified(target,data):
         else:entry=old or dict(objects=['unknown'],shapes=['unreviewed'])
         index[source.name]=entry
         for dimension,categories in (('objects',OBJECTS),('shapes',SHAPES)):
-            # Only current copies and previously indexed removals need filesystem checks.
+            # Use the same label membership for restoration and removal, even
+            # when an old index contains a string or mapping instead of a list.
+            prior=old.get(dimension,[])
+            if not isinstance(prior,(list,str,dict)):raise ValueError('Invalid classification labels')
             current=entry[dimension]
-            prior=old.get(dimension) if isinstance(old,dict) else None
-            if not isinstance(prior,list):prior=()
             for label in categories:
                 if label not in current and label not in prior:continue
                 directory=target/'classified'/dimension/label

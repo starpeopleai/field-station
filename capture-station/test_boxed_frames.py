@@ -52,6 +52,53 @@ class BoxedFrameTests(TestCase):
         for path in current:
             self.assertEqual(path.read_bytes(),self.source.read_bytes())
             self.assertEqual(path.stat().st_mtime_ns,self.source.stat().st_mtime_ns)
+    def prepare_scalar_label_correction(self):
+        target=self.destination.parent
+        target.mkdir()
+        self.source.replace(self.destination)
+        index=target/'classification-index.json'
+        index.write_text(json.dumps({self.destination.name:dict(objects='bird',shapes='round')}))
+        sync_boxed(self.data)
+        old=[target/'classified'/label/self.destination.name for label in ('objects/bird','shapes/round')]
+        for path in old:self.assertEqual(path.read_bytes(),self.destination.read_bytes())
+        region=dict(object=dict(label='airplane'),shape=dict(label='elongated'))
+        event=dict(id='0123456789abcdef',classification=dict(state='completed',regions=[region]))
+        (self.folder/'motion-events.json').write_text(json.dumps([event]))
+        return index,old
+    def test_scalar_labels_are_removed_after_correction_and_resync(self):
+        index,old=self.prepare_scalar_label_correction()
+        for _ in range(2):
+            sync_boxed(self.data)
+            for path in old:self.assertFalse(path.exists())
+            for label in ('objects/airplane','shapes/elongated'):
+                path=index.parent/'classified'/label/self.destination.name
+                self.assertEqual(path.read_bytes(),self.destination.read_bytes())
+            self.assertEqual(json.loads(index.read_text())[self.destination.name],
+                             dict(objects=['airplane'],shapes=['elongated']))
+    def test_obsolete_scalar_label_symlink_blocks_index_replacement(self):
+        index,old=self.prepare_scalar_label_correction()
+        previous=index.read_bytes()
+        outside=self.data/'outside'
+        outside.write_bytes(b'untouched')
+        for path in old:
+            with self.subTest(label=path.parent.name):
+                path.unlink()
+                path.symlink_to(outside)
+                with self.assertRaisesRegex(ValueError,'Classification image must not be a symlink'):
+                    sync_boxed(self.data)
+                self.assertEqual(index.read_bytes(),previous)
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(outside.read_bytes(),b'untouched')
+                path.unlink()
+    def test_invalid_prior_entry_blocks_index_replacement(self):
+        index,_=self.prepare_scalar_label_correction()
+        for entry in ('bird',dict(objects=42,shapes=['round'])):
+            with self.subTest(entry=entry):
+                previous=json.dumps({self.destination.name:entry})
+                index.write_text(previous)
+                with self.assertRaisesRegex(ValueError,'Invalid classification'):
+                    sync_boxed(self.data)
+                self.assertEqual(index.read_text(),previous)
     def test_null_index_entry_can_be_rebuilt_after_source_cleanup(self):
         sync_boxed(self.data)
         self.source.unlink()
