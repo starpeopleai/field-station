@@ -1,8 +1,36 @@
 import json,tempfile,unittest
 from pathlib import Path
-from temporal_model import fit
-from temporal_runtime import TemporalRuntime
+import numpy as np
+from temporal_model import fit, shape_descriptor
+from temporal_runtime import TemporalRuntime, add_shape_descriptors
 from native_tracks import NativeTracks
+
+class ShapeDescriptorTests(unittest.TestCase):
+    def test_exact_training_descriptors_in_observation_order(self):
+        rng = np.random.default_rng(42)
+        image = rng.integers(256, size=(108, 192), dtype=np.uint8)
+        image[:8, :8] = 255
+        boxes = [[0, 0, 8, 8], [189, 105, 3, 3], [0, 0, 192, 108], [1, 2, 13, 9]]
+        boxes.extend(rng.integers([0, 0, 3, 3], [160, 76, 33, 33], size=(255, 4)).tolist())
+        for count in (0, 1, 2, 3, 127, 128, 129, len(boxes)):
+            with self.subTest(count=count):
+                observations = [dict(box=box, proposed_track_id=i, sequence=7, pts_seconds=7/60)
+                                for i, box in enumerate(boxes[:count])]
+                expected = []
+                for obs in observations:
+                    x, y, w, h = obs['box']
+                    expected.append(dict(obs, shape_descriptor=shape_descriptor(image[y:y+h, x:x+w])))
+                add_shape_descriptors(image, observations)
+                self.assertEqual(observations, expected)
+
+    def test_other_input_formats_keep_scalar_conversion(self):
+        rng = np.random.default_rng(43)
+        for image in (rng.integers(256, size=(16, 16, 3), dtype=np.uint8),
+                      rng.random((16, 16), dtype=np.float32)):
+            observations = [dict(box=[0, 0, 16, 16]) for _ in range(3)]
+            add_shape_descriptors(image, observations)
+            self.assertEqual([obs['shape_descriptor'] for obs in observations], [shape_descriptor(image)] * 3)
+
 class TemporalRuntimeTests(unittest.TestCase):
  def test_turns_shape_and_restart_history_use_real_observations(self):
   with tempfile.TemporaryDirectory() as tmp:

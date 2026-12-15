@@ -13,7 +13,7 @@ import detection_zone
 from capture_retention import RetentionHistory, capture_metrics
 from native_motion import NativeMotion
 from native_frames import timing_rows
-from temporal_runtime import TemporalRuntime
+from temporal_runtime import TemporalRuntime,add_shape_descriptors
 from recognition_preview import RecognitionPreview
 from classification_policy import eligible,apply_results
 from night_context import enabled as context_enabled,predict as predict_context
@@ -181,10 +181,8 @@ def run(config,output,stop,start_segment=None,stop_segment=None):
       boxes=detection_zone.filter_boxes(boxes,image.shape,zone['zone_bounds'])
       metrics=dict(metrics,candidate_count=len(boxes))
      observations=tracker.update(seq,pts,boxes);encoded=[];indices=[];contexts=[]
+     add_shape_descriptors(image,observations)
      for observation_index,observation in enumerate(observations):
-      x,y,w,h=observation['box'];crop=image[y:y+h,x:x+w]
-      from temporal_model import shape_descriptor
-      observation['shape_descriptor']=shape_descriptor(crop)
       if not eligible(observation,policy):continue
       pixels,review_bounds=review_region(header['native_rgb'],observation['box'])
       classifier_crop=cv2.cvtColor(pixels,cv2.COLOR_RGB2BGR) if policy.get('input_color_space')=='RGB' else cv2.cvtColor(pixels,cv2.COLOR_RGB2GRAY)
