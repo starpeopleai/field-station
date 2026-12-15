@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 import cv2,numpy as np
 from native_motion import NativeMotion
 class MotionTests(unittest.TestCase):
@@ -38,5 +39,24 @@ class MotionTests(unittest.TestCase):
   for i in range(30):
    boxes,_=detector.update(np.full((360,640),80+i*3,np.uint8),i/60)
    self.assertEqual(boxes,[])
+ def test_empty_mask_keeps_exposure_trigger_and_advances_background(self):
+  detector=NativeMotion()
+  base=np.full((32,48),100,np.uint8)
+  detector.update(base,0)
+  exposure=np.full_like(base,116)
+  with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+   self.assertEqual(detector.update(exposure,.06),([],dict(warming=False,global_change=True,candidate_count=0)))
+   label.assert_not_called()
+  expected=base.astype(np.float32)
+  cv2.accumulateWeighted(exposure,expected,.04)
+  np.testing.assert_array_equal(detector.background,expected)
+  self.assertEqual(detector.last_pts,.06)
+  # Without the empty frame's timestamp, the 120 ms gap would reset detection.
+  frame=np.full_like(base,101)
+  frame[4:6,3:5]=240
+  frame[-4:-2,-4:-2]=240
+  boxes,status=detector.update(frame,.12)
+  self.assertEqual(boxes,[[3,4,4,4],[44,28,4,4]])
+  self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=2))
  def test_timestamp_gap_resets_background(self):
   d=NativeMotion();base=np.zeros((120,160),np.uint8);d.update(base,0);_,status=d.update(base,1);self.assertTrue(status['warming'])

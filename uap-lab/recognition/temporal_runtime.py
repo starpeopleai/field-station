@@ -30,6 +30,9 @@ def add_shape_descriptors(image, observations):
         for obs, descriptor in zip(batch, rows.tolist()):
             obs['shape_descriptor'] = descriptor
 
+# 32,768 pairs of 18 float64 features need 4.5 MiB for the squared differences.
+_BATCH_PAIRS = 32_768
+
 class TemporalRuntime:
     def __init__(self,path):
         self.path=Path(path);self.signature=None;self.model_id=None;self.bank=None;self.labels=[];self.scale=None;self.state='needs_temporal_annotations';self.error=None
@@ -72,11 +75,14 @@ class TemporalRuntime:
             track=tracks[observation['proposed_track_id']]
             vector=self.vector(observation,track,pts,width,height)
             if vector is not None:selected.append((observation,track));vectors.append(vector)
-        # Bound intermediate memory while preserving every observation and window.
-        for start in range(0,len(vectors),128):
-            batch=np.asarray(vectors[start:start+128])
+        if not vectors:return
+        # Search the entire bank for each vector to preserve first-match ties.
+        # A bank larger than the pair budget is processed one vector at a time.
+        batch_size=max(1,min(128,_BATCH_PAIRS//len(self.bank)))
+        for start in range(0,len(vectors),batch_size):
+            batch=np.asarray(vectors[start:start+batch_size])
             distances=np.mean((self.bank[None,:,:]-batch[:,None,:])**2,axis=2)
-            for (observation,track),row in zip(selected[start:start+128],distances):
+            for (observation,track),row in zip(selected[start:start+batch_size],distances):
                 result=self.result(track,row)
                 if result is not None:observation['temporal']=result
     def status(self):return dict(state=self.state,model_id=self.model_id,windows=len(self.labels),error=self.error,capture_control=False)

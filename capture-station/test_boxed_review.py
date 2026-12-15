@@ -1,10 +1,12 @@
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 import zipfile
 from PIL import Image,ImageDraw
 from boxed_frames import sync_boxed
@@ -32,6 +34,48 @@ class BoxedReviewTests(TestCase):
         self.assertEqual(self.review.listing({})['total'],1)
         self.assertEqual(self.review.listing({'search':[self.eid]})['items'][0]['key'],self.key)
         self.assertEqual(self.review.detail(self.key)['regions'][0]['object'],'unknown')
+
+    def test_listing_recovers_when_collection_appears(self):
+        review=BoxedReview(self.station,self.root/'new-sessions')
+        self.assertEqual(review.listing({})['total'],0)
+        review.collection.mkdir(parents=True)
+        (review.collection/self.key).touch()
+        self.assertEqual(review.listing({})['items'][0]['key'],self.key)
+
+    def test_listing_reads_versions_only_for_the_filtered_page(self):
+        collection=self.review.collection
+        keys={i:f'{self.sid}--motion-{i:016x}-boxed.jpg' for i in range(1,7)}
+        for key in keys.values():(collection/key).touch()
+        (collection/'unrelated.jpg').touch()
+        index={key:dict(objects=['bird']) for key in keys.values()}
+        index[keys[3]]['objects']=['airplane']
+        save(collection/'classification-index.json',index)
+        self.review.records.mkdir(parents=True)
+        save(self.review.records/(keys[5]+'.json'),dict(human_review=dict(regions=[]),training_ready=True))
+        query=dict(object=['bird'],review=['unreviewed'],offset=['1'],limit=['2'])
+        stats=[]
+        stat=Path.stat
+        def track_stat(path,*args,**kwargs):
+            if path.suffix=='.jpg':stats.append(path.name)
+            return stat(path,*args,**kwargs)
+        with patch.object(Path,'stat',track_stat):
+            page=self.review.listing(query)
+            beyond=self.review.listing(dict(query,offset=['4']))
+        self.assertEqual(page['counts'],dict(total=7,reviewed=1,training_ready=1))
+        self.assertEqual(page['total'],4)
+        self.assertEqual([item['key'] for item in page['items']],[keys[4],keys[2]])
+        self.assertEqual(beyond['total'],4)
+        self.assertEqual(beyond['items'],[])
+        self.assertEqual(stats,[keys[4],keys[2]])
+
+        image=collection/keys[4]
+        version=image.stat().st_mtime_ns
+        self.assertEqual(page['items'][0]['version'],version)
+        os.utime(image,ns=(version,version+4*10**9))
+        updated=image.stat().st_mtime_ns
+        self.assertNotEqual(updated,version)
+        self.assertEqual(self.review.listing(query)['items'][0]['version'],updated)
+
     def test_save_overrides_display_not_prediction_and_retains_clean_training_image(self):
         result=self.review.save_review(self.body());self.assertTrue(result['training_ready'])
         event=load(self.folder/'motion-events.json')[0]
@@ -182,6 +226,34 @@ class BoxedReviewTests(TestCase):
         self.assertEqual(load(path),{self.key:None})
         self.assertEqual([p.read_bytes() for p in old],original)
         self.assertEqual({p.name:p.read_bytes() for p in package.iterdir()},evidence)
+
+    def test_expired_correction_protects_unknown_copies_with_damaged_index(self):
+        self.event.pop('classification')
+        save(self.folder/'motion-events.json',[self.event])
+        sync_boxed(self.data)
+        collection=self.review.collection
+        path=collection/'classification-index.json'
+        copies=[collection/'classified'/label/self.key for label in ('objects/unknown','shapes/unreviewed')]
+        original=[p.read_bytes() for p in copies]
+        save(path,{self.key:None})
+        body=self.body()
+        body['regions'][0].update(object='anomalous',shape='elongated')
+        with self.assertRaisesRegex(ValueError,'Invalid classification'):
+            self.review.save_review(body)
+        package=self.data/'anomalous'/(self.sid+'--'+self.eid)
+        evidence={p.name:p.read_bytes() for p in package.iterdir()}
+        self.assertEqual(len(evidence),6)
+        for source in self.folder.glob('motion-*'):source.unlink()
+        for value in (None,False,0,[],'',{}):
+            with self.subTest(entry=value):
+                save(path,{self.key:value})
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError,'Invalid classification'):
+                        sync_boxed(self.data)
+                    self.assertEqual(load(path),{self.key:value})
+                    self.assertEqual([p.read_bytes() for p in copies],original)
+                    self.assertEqual({p.name:p.read_bytes() for p in package.iterdir()},evidence)
+                    self.assertEqual(self.review.listing({})['items'][0]['labels'],['anomalous'])
 
     def test_falsey_entries_without_events_recover_only_without_conflicts(self):
         collection=self.review.collection

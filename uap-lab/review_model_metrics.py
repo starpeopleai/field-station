@@ -72,6 +72,33 @@ def rates(row):
  return dict(row,reviewed=total,negative_reviews=negative,reviewed_alerts=alerts,rate=row['fp']/negative if negative else None,false_alarm_share=row['fp']/alerts if alerts else None,recall=row['tp']/positive if positive else None,accuracy=(row['tp']+row['tn'])/total if total else None)
 
 
+def period_counts(db,now):
+ # All history is needed anyway. Scan in table order instead of looking up
+ # every row through the capture-time index and sorting it for each window.
+ periods={days:{} for days in (1,7,30,0)}
+ windows=[(now-days*86400 if days else 0,models) for days,models in periods.items()]
+ rows=db.execute("""
+  SELECT lane,version,revision,day,light,prediction,label,captured
+  FROM reviewed_predictions NOT INDEXED
+  WHERE deleted=0 AND captured BETWEEN ? AND ?
+    AND prediction IN ('anomalous','not_anomalous') AND label IN ('anomalous','not_anomalous')
+ """,(min(cutoff for cutoff,_ in windows),now))
+ for lane,version,revision,day,light,prediction,label,captured in rows:
+  outcome=('t' if prediction==label else 'f')+('p' if prediction=='anomalous' else 'n')
+  key=(lane,version,revision)
+  for cutoff,models in windows:
+   if captured<cutoff:continue
+   days=models.setdefault(key,{}).setdefault(light,{})
+   if day not in days:days[day]=dict(day=day,tp=0,fp=0,tn=0,fn=0)
+   days[day][outcome]+=1
+ return periods
+
+
+def model_order(model):
+ # Match SQLite GROUP BY order for nullable versions and settings revisions.
+ return tuple((v is not None,isinstance(v,str),v) for v in model)
+
+
 def snapshot(data,now=None):
  now=time.time() if now is None else now;series={};models=state(data)['models']
  def entry(lane,version,revision):
@@ -82,15 +109,17 @@ def snapshot(data,now=None):
   if m.get('available'):entry(m['lane'],m['version'],m.get('settings_revision',0))
  with read_predictions(data) as db:
   missing=db.execute('SELECT COUNT(DISTINCT id) FROM reviewed_predictions WHERE deleted=0 AND prediction IS NULL').fetchone()[0]
-  for days in (1,7,30,0):
-   buckets={}
-   rows=db.execute('SELECT lane,version,revision,day,light,prediction,label,COUNT(*) FROM reviewed_predictions WHERE deleted=0 AND captured>=? AND captured<=? AND prediction IN (?,?) AND label IN (?,?) GROUP BY lane,version,revision,day,light,prediction,label',(now-days*86400 if days else 0,now,'anomalous','not_anomalous','anomalous','not_anomalous'))
-   for lane,version,revision,day,light,prediction,label,count in rows:
-    e=entry(lane,version,revision);key=(e['key'],light);bucket=buckets.setdefault(key,{}).setdefault(day,dict(day=day,tp=0,fp=0,tn=0,fn=0));bucket[('t' if prediction==label else 'f')+('p' if prediction=='anomalous' else 'n')]+=count
-   for e in series.values():
-    e['periods'][str(days)]={}
-    for light in ('daytime','nighttime'):
-     points=[rates(v) for _,v in sorted(buckets.get((e['key'],light),{}).items())];totals=rates({k:sum(p[k] for p in points) for k in ('tp','fp','tn','fn')});e['periods'][str(days)][light]=dict(totals,points=points)
+  periods=period_counts(db,now)
+ # Introduce historical models in the first window where they have predictions.
+ for days,by_model in periods.items():
+  for model in sorted(by_model,key=model_order):entry(*model)
+  for e in series.values():
+   lights=by_model.pop((e['lane'],e['version'],e['settings_revision']),{})
+   e['periods'][str(days)]={}
+   for light in ('daytime','nighttime'):
+    points=[rates(v) for _,v in sorted(lights.get(light,{}).items())]
+    totals=rates({k:sum(p[k] for p in points) for k in ('tp','fp','tn','fn')})
+    e['periods'][str(days)][light]=dict(totals,points=points)
  for e in series.values():
   e['summaries']={period:rates({k:sum(v[k] for v in lights.values()) for k in ('tp','fp','tn','fn')}) for period,lights in e['periods'].items()}
  timelines=[]

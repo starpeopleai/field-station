@@ -23,12 +23,15 @@ class NativeMotion:
         cv2.accumulateWeighted(gray,self.background,.04)
         mask=cv2.bitwise_and(cv2.compare(difference,8,cv2.CMP_GE),cv2.compare(detail,5,cv2.CMP_GE))
         mask=cv2.morphologyEx(mask,cv2.MORPH_OPEN,np.ones((2,2),np.uint8))
-        mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
-        _,_,stats,_=cv2.connectedComponentsWithStats(mask,8)
         h,w=gray.shape;boxes=[]
-        for x,y,bw,bh,area in stats[1:]:
-            if area<6 or min(bw,bh)<3:continue
-            # Size alone cannot distinguish a cloud from a nearby bird. Keep
-            # coherent large silhouettes for classification, just like small ones.
-            boxes.append([int(x),int(y),int(bw),int(bh)])
+        # Dilation cannot create foreground in an empty mask. A uniform
+        # exposure change can still trigger capture without any boxes.
+        if cv2.hasNonZero(mask):
+            mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
+            _,_,stats,_=cv2.connectedComponentsWithStats(mask,8)
+            for x,y,bw,bh,area in stats[1:]:
+                if area<6 or min(bw,bh)<3:continue
+                # Size alone cannot distinguish a cloud from a nearby bird. Keep
+                # coherent large silhouettes for classification, just like small ones.
+                boxes.append([int(x),int(y),int(bw),int(bh)])
         return boxes,dict(warming=False,global_change=bool(np.count_nonzero(difference>15)>w*h*.2),candidate_count=len(boxes))

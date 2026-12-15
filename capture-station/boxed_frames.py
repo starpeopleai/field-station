@@ -90,8 +90,23 @@ def organize_classified(target,data):
             try:cache[sid]={e['id']:e for e in json.loads((data/sid/'motion-events.json').read_text())}
             except (FileNotFoundError,ValueError,KeyError):cache[sid]={}
         event=cache[sid].get(eid,{})
-        c=effective_classification(event)
         old=previous.get(source.name)
+        # An expired session can still have a durable human correction.
+        # Never rebuild a damaged entry from defaults over that evidence.
+        if not event and not old:
+            record=data.parent/'training'/'reviews'/(source.name+'.json')
+            try:
+                review=json.loads(record.read_text())['human_review']
+                if not isinstance(review,dict) or not isinstance(review.get('regions'),list):
+                    raise ValueError('Invalid durable review')
+                event=dict(human_review=review)
+            except FileNotFoundError:
+                pass
+            except (ValueError,KeyError,TypeError):
+                if source.name in previous:index[source.name]=old
+                invalid.add(source.name)
+                continue
+        c=effective_classification(event)
         if c.get('state')=='completed':
             objects={r.get('object',{}).get('label','unknown') for r in c.get('regions',[])} & OBJECTS
             shapes={r.get('shape',{}).get('label','unresolved') for r in c.get('regions',[])} & SHAPES

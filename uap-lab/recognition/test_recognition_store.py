@@ -3,6 +3,26 @@ from pathlib import Path
 import numpy as np
 from recognition_store import RecognitionStore
 class StoreTests(unittest.TestCase):
+ def test_checkpoint_reuses_contiguous_pixels_and_preserves_c_order(self):
+  import zlib
+  from unittest.mock import patch
+  pixels=np.arange(24,dtype=np.float32).reshape(4,6)
+  with tempfile.TemporaryDirectory() as root:
+   store=RecognitionStore(Path(root)/'results.sqlite')
+   try:
+    for bg in (pixels,pixels.T,pixels[::-1,::2],None):
+     with self.subTest(shape=None if bg is None else bg.shape):
+      expected=zlib.compress(bg.tobytes() if bg is not None else b'',1)
+      with patch.object(zlib,'compress',wraps=zlib.compress) as compress:
+       store.commit(dict(last_sequence=17,last_pts=.25),bg)
+      if bg is pixels:
+       self.assertTrue(np.shares_memory(np.frombuffer(compress.call_args.args[0],dtype=np.float32),pixels))
+      self.assertEqual(store.db.execute('SELECT background FROM checkpoint').fetchone()[0],expected)
+      state,restored=store.load()
+      self.assertEqual((state['last_sequence'],state['last_pts']),(17,.25))
+      if bg is None:self.assertIsNone(restored)
+      else:np.testing.assert_array_equal(restored,bg)
+   finally:store.close()
  def test_queued_checkpoints_fail_promptly_and_reopen_at_last_durable_frame(self):
   import errno,threading
   from unittest.mock import patch
