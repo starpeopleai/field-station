@@ -79,11 +79,16 @@ def organize_classified(target,data):
         else:entry=old or dict(objects=['unknown'],shapes=['unreviewed'])
         index[source.name]=entry
         for dimension,categories in (('objects',OBJECTS),('shapes',SHAPES)):
+            # Only current copies and previously indexed removals need filesystem checks.
+            current=entry[dimension]
+            prior=old.get(dimension) if isinstance(old,dict) else None
+            if not isinstance(prior,list):prior=()
             for label in categories:
+                if label not in current and label not in prior:continue
                 directory=target/'classified'/dimension/label
                 destination=directory/source.name
-                if label in entry[dimension]:copy_boxed(source,destination)
-                elif destination.exists() and label in old.get(dimension,[]):
+                if label in current:copy_boxed(source,destination)
+                elif destination.exists():
                     if destination.is_symlink():raise ValueError('Classification image must not be a symlink')
                     destination.unlink(missing_ok=True)
     if index!=previous:

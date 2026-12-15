@@ -1,7 +1,9 @@
+import json
 import os
 from pathlib import Path
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 from boxed_frames import sync_boxed
 
 class BoxedFrameTests(TestCase):
@@ -26,6 +28,41 @@ class BoxedFrameTests(TestCase):
         other=self.data/'20261027T020933Z-123456';other.mkdir();(other/self.name).write_bytes(b'another event')
         self.assertEqual(sync_boxed(self.data),2)
         self.assertEqual(len(list((self.data/'boxed-frames').glob('*.jpg'))),2)
+    def test_reclassification_only_checks_old_labels_for_removal(self):
+        sync_boxed(self.data)
+        classified=self.destination.parent/'classified'
+        key=self.destination.name
+        old={classified/'objects/unknown'/key,classified/'shapes/unreviewed'/key}
+        current={classified/'objects/bird'/key,classified/'shapes/round'/key}
+        unrelated=classified/'objects/drone'/key
+        unrelated.write_bytes(b'unindexed')
+        region=dict(object=dict(label='bird'),shape=dict(label='round'))
+        event=dict(id='0123456789abcdef',classification=dict(state='completed',regions=[region]))
+        (self.folder/'motion-events.json').write_text(json.dumps([event]))
+        checked=set()
+        exists=Path.exists
+        def track_exists(path):
+            if path.name==key and classified in path.parents:checked.add(path)
+            return exists(path)
+        with patch.object(Path,'exists',track_exists):
+            sync_boxed(self.data)
+        self.assertLessEqual(checked,old|current)
+        for path in old:self.assertFalse(path.exists())
+        self.assertEqual(unrelated.read_bytes(),b'unindexed')
+        for path in current:
+            self.assertEqual(path.read_bytes(),self.source.read_bytes())
+            self.assertEqual(path.stat().st_mtime_ns,self.source.stat().st_mtime_ns)
+    def test_null_index_entry_can_be_rebuilt_after_source_cleanup(self):
+        sync_boxed(self.data)
+        self.source.unlink()
+        index=self.destination.parent/'classification-index.json'
+        index.write_text(json.dumps({self.destination.name:None}))
+        copy=self.destination.parent/'classified/objects/unknown'/self.destination.name
+        copy.unlink()
+        sync_boxed(self.data)
+        self.assertEqual(copy.read_bytes(),self.destination.read_bytes())
+        self.assertEqual(json.loads(index.read_text())[self.destination.name],
+                         dict(objects=['unknown'],shapes=['unreviewed']))
     def test_symlink_destination_is_rejected_without_touching_target(self):
         other=self.data/'outside';other.mkdir();(self.data/'boxed-frames').symlink_to(other,target_is_directory=True)
         with self.assertRaises(ValueError):sync_boxed(self.data)
