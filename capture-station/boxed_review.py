@@ -198,11 +198,9 @@ class BoxedReview:
             save(folder/'manifest.json',m)
             classifier=getattr(self.station,'classifier',None)
             if classifier:classifier.live_result=dict(detected_epoch=event.get('detected_epoch',0),regions=effective_classification(event)['regions'])
-            from boxed_frames import copy_boxed,organize_classified
+            from boxed_frames import copy_boxed,sync_collections
             copy_boxed(folder/event['annotated_frame'],boxed)
-            organize_classified(self.collection,self.data)
-            from anomalous_events import sync_anomalous
-            sync_anomalous(self.data)
+            sync_collections(self.data,key)
         return dict(state='saved',training_ready=ready,human_review=review)
     def export_training(self):
         """Export reviewed clean examples; split by session later, before training."""
