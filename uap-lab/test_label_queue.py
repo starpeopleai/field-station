@@ -1,4 +1,4 @@
-import hashlib,io,json,tempfile,unittest
+import hashlib,io,json,os,tempfile,unittest
 from pathlib import Path
 from PIL import Image
 import unittest.mock
@@ -169,6 +169,65 @@ class QueueTests(unittest.TestCase):
   self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='not_anomalous')])
   path=self.data/'email-reviews/examples'/key/'review.json';row=json.loads(path.read_text());row['deleted']=True;path.write_text(json.dumps(row))
   self.assertEqual(label_queue.review_status(self.data,[item])['reviewed'],[])
+
+ def test_status_reuses_only_sample_ids_and_reads_live_reviews_and_receipts(self):
+  root=self.data/'email-reviews';manifest=root/'training-manifest.json'
+  first=dict(id='a'*32,kind='detection',request_id='d'*32,pending_label='anomalous')
+  second=dict(id='b'*32,kind='detection')
+  record=dict(event_id=first['id'],sample_id='c'*32,human_confirmed=True,label='cloud')
+  path=root/'examples'/record['sample_id']/'review.json';path.parent.mkdir(parents=True)
+  path.write_text(json.dumps(record))
+  direct=root/'examples'/second['id']/'review.json';direct.parent.mkdir()
+  manifest.write_text(json.dumps(dict(examples=[record])))
+  with unittest.mock.patch.object(label_queue,'read',wraps=label_queue.read) as read:
+   status=label_queue.review_status(self.data,[first,second])
+   self.assertEqual(status,dict(reviewed=[first],confirmed=[dict(first,label='not_anomalous')],acknowledged=[]))
+   updated=dict(record,label='anomalous');path.write_text(json.dumps(updated))
+   direct.write_text(json.dumps(dict(event_id=second['id'],label='bird',human_confirmed=True)))
+   digest=hashlib.sha256(('station_web_review:quick-label:'+first['request_id']).encode()).hexdigest()
+   (root/'history').mkdir();(root/'history'/(digest+'.json')).write_text(json.dumps(updated))
+   status=label_queue.review_status(self.data,[second,first])
+   self.assertEqual(status['confirmed'],[dict(second,label='not_anomalous'),dict(first,label='anomalous')])
+   self.assertEqual(status['acknowledged'],[dict(id=first['id'],kind='detection',request_id=first['request_id'])])
+   path.write_text(json.dumps(dict(updated,deleted=True)))
+   self.assertEqual(label_queue.review_status(self.data,[first,second])['reviewed'],[second])
+   self.assertEqual(sum(call.args[0]==manifest for call in read.call_args_list),1)
+
+ def test_status_invalidates_replaced_manifest_and_discovers_unindexed_samples(self):
+  root=self.data/'email-reviews';manifest=root/'training-manifest.json';examples=root/'examples'
+  item=dict(id='a'*32,kind='detection')
+  def sample(key,label):
+   record=dict(event_id=item['id'],sample_id=key*32,label=label,human_confirmed=True)
+   folder=examples/record['sample_id'];folder.mkdir(parents=True)
+   (folder/'review.json').write_text(json.dumps(record))
+   return json.dumps(dict(examples=[dict(event_id=item['id'],sample_id=record['sample_id'])]))
+  old=sample('b','anomalous');new=sample('c','bird')
+  manifest.write_text(old);stamp=manifest.stat().st_mtime_ns
+  self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='anomalous')])
+  replacement=manifest.with_suffix('.tmp');replacement.write_text(new)
+  os.utime(replacement,ns=(stamp,stamp));replacement.replace(manifest)
+  self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='not_anomalous')])
+  # A newer examples directory forces recovery even with a warm manifest.
+  os.utime(examples,ns=(stamp+10**9,stamp+10**9))
+  self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[])
+  (examples/('b'*32)/'review.json').unlink()
+  self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='not_anomalous')])
+
+ def test_status_retries_unreadable_manifest_and_matches_only_requested_events(self):
+  root=self.data/'email-reviews';manifest=root/'training-manifest.json'
+  item=dict(id='a'*32,kind='detection')
+  record=dict(event_id=item['id'],sample_id='b'*32,label='bird',human_confirmed=True)
+  path=root/'examples'/record['sample_id']/'review.json';path.parent.mkdir(parents=True)
+  path.write_text(json.dumps(record));manifest.write_text(json.dumps(dict(examples=[record])))
+  self.assertEqual(label_queue.review_status(self.data,[dict(item,id='c'*32)])['reviewed'],[])
+  original=label_queue.read
+  def fail_manifest(path,default=None):
+   return default if path==manifest else original(path,default)
+  with unittest.mock.patch.object(label_queue,'read',side_effect=fail_manifest):
+   self.assertEqual(label_queue.review_status(self.data,[item])['reviewed'],[item])
+  with unittest.mock.patch.object(Path,'glob',side_effect=AssertionError('Unexpected recovery scan')):
+   self.assertEqual(label_queue.review_status(self.data,[item])['reviewed'],[item])
+
  def test_reconcile_quick_video_review_and_undo(self):
   key='a'*32;target=self.data/'videos'/key;target.mkdir(parents=True)
   (target/'video.json').write_text('{"sha256":"video"}')
