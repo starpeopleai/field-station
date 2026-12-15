@@ -61,10 +61,22 @@ class SustainedMotion:
             dt = pts-t['seen']
             px=t['x']+t['vx']*dt
             py=t['y']+t['vy']*dt
-            dist,i=min((math.hypot(x-px,y-py),i) for i,(x,y,_) in enumerate(available))
-            if dist>min(100,12+45*dt):
+            limit = min(100, 12 + 45*dt)
+            best_distance = math.inf
+            match = None
+            # Horizontal distance alone can rule out a match. A strict
+            # improvement keeps the first remaining observation on ties.
+            for index, (x, y, _) in enumerate(available):
+                dx = x - px
+                if abs(dx) > limit:
+                    continue
+                distance = math.hypot(dx, y - py)
+                if distance <= limit and distance < best_distance:
+                    best_distance = distance
+                    match = index
+            if match is None:
                 continue
-            x,y,_=available.pop(i)
+            x,y,_=available.pop(match)
             if dt>0:
                 weight=min(1,dt/.3)
                 t['vx']+=(max(-250,min(250,(x-t['x'])/dt))-t['vx'])*weight
