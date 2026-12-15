@@ -248,11 +248,17 @@ def label_video_frame(data,body):
 def _sample_ids(records,requested):
  return tuple(r.get('sample_id',r['event_id']) for r in records if r.get('event_id') in requested)
 
+def _check_manifest_fresh(examples,mtime_ns):
+ if examples.stat().st_mtime_ns>mtime_ns:raise ValueError('Stale index')
+
 @lru_cache(maxsize=8)
-def _manifest_samples(manifest,version,requested):
+def _manifest_samples(manifest,mtime_ns,identity,requested):
  # Repeated polls of the same cards only need the sample IDs. Never cache
  # labels, deletions or receipts, and let failed reads retry on the next poll.
- return _sample_ids(read(manifest,{})['examples'],requested)
+ records=read(manifest,{})['examples']
+ # A save during the read makes even malformed rows irrelevant.
+ _check_manifest_fresh(manifest.parent/'examples',mtime_ns)
+ return _sample_ids(records,requested)
 
 def review_status(data, items):
  """Reconcile displayed cards against authoritative saved review records."""
@@ -263,11 +269,10 @@ def review_status(data, items):
  requested=frozenset(item['id'] for item in items if item['kind']=='detection')
  try:
   stat=manifest.stat()
-  # Skip stale rows before extracting IDs, then catch saves during the read.
-  if examples.stat().st_mtime_ns>stat.st_mtime_ns:raise ValueError('Stale index')
-  version=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
-  samples=_manifest_samples(manifest,version,requested)
-  if examples.stat().st_mtime_ns>stat.st_mtime_ns:raise ValueError('Stale index')
+  identity=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_ctime_ns)
+  _check_manifest_fresh(examples,stat.st_mtime_ns)
+  samples=_manifest_samples(manifest,stat.st_mtime_ns,identity,requested)
+  _check_manifest_fresh(examples,stat.st_mtime_ns)
  except (OSError,ValueError,KeyError):
   samples=_sample_ids((read(p,{}) for p in examples.glob('*/review.json')),requested)
  reviewed=set();saved_labels={}

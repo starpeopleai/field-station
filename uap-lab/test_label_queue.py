@@ -232,21 +232,28 @@ class QueueTests(unittest.TestCase):
                                  acknowledged=[dict(id=item['id'],kind='detection',request_id=item['request_id'])]))
 
  def test_status_recovers_sample_saved_during_manifest_read(self):
-  root=self.data/'email-reviews';manifest=root/'training-manifest.json';examples=root/'examples'
-  examples.mkdir(parents=True);manifest.write_text('{"examples":[]}')
-  item=dict(id='a'*32,kind='detection')
-  record=dict(event_id=item['id'],sample_id='b'*32,human_confirmed=True,label='anomalous')
+  item=dict(id='a'*32,kind='detection',request_id='b'*32,pending_label='anomalous')
+  record=dict(event_id=item['id'],sample_id='c'*32,human_confirmed=True,label='anomalous')
+  digest=hashlib.sha256(('station_web_review:quick-label:'+item['request_id']).encode()).hexdigest()
+  expected=dict(reviewed=[item],confirmed=[dict(item,label='anomalous')],
+                acknowledged=[dict(id=item['id'],kind='detection',request_id=item['request_id'])])
   original=label_queue.read
   def save_during_read(path,default=None):
    value=original(path,default)
    if path==manifest:
+    # Publish the review and receipt before the writer replaces the manifest.
     folder=examples/record['sample_id'];folder.mkdir()
     (folder/'review.json').write_text(json.dumps(record))
+    (root/'history').mkdir();(root/'history'/(digest+'.json')).write_text(json.dumps(record))
     stamp=manifest.stat().st_mtime_ns+10**9
     os.utime(examples,ns=(stamp,stamp))
    return value
-  with unittest.mock.patch.object(label_queue,'read',side_effect=save_during_read):
-   self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='anomalous')])
+  for i,rows in enumerate(([],[None],None,[dict(event_id=[])])):
+   with self.subTest(rows=rows):
+    data=self.data/str(i);root=data/'email-reviews';manifest=root/'training-manifest.json';examples=root/'examples'
+    examples.mkdir(parents=True);manifest.write_text(json.dumps(dict(examples=rows)))
+    with unittest.mock.patch.object(label_queue,'read',side_effect=save_during_read):
+     self.assertEqual(label_queue.review_status(data,[item]),expected)
 
  def test_status_retries_unreadable_manifest_and_matches_only_requested_events(self):
   root=self.data/'email-reviews';manifest=root/'training-manifest.json'
