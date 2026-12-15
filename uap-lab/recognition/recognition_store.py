@@ -67,7 +67,10 @@ class RecognitionStore:
   self.db.execute('INSERT INTO frames VALUES(?,?,?,?,?,?)',(generation,row['sequence'],row['pts_seconds'],row['received_epoch'],model,encode_observations(encode(row['observations']))))
  def commit(self,state,background):
   state=dict(state,background_shape=list(background.shape) if background is not None else None,background_encoding='zlib')
-  self.db.execute('INSERT OR REPLACE INTO checkpoint VALUES(1,?,?)',(encode(state),zlib.compress(background.tobytes() if background is not None else b'',1)));self.db.commit();self.rotate()
+  # Compress the writer's snapshot directly. Strided inputs still need C order
+  # so recovery can reshape the decompressed pixels without changing their layout.
+  pixels=np.ascontiguousarray(background) if background is not None else b''
+  self.db.execute('INSERT OR REPLACE INTO checkpoint VALUES(1,?,?)',(encode(state),zlib.compress(pixels,1)));self.db.commit();self.rotate()
  def close(self):self.db.rollback();self.db.close()
 
 class AsyncRecognitionStore:
