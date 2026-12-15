@@ -21,6 +21,28 @@ class CropBatchTests(unittest.TestCase):
  def test_count_limit_still_applies_to_small_crops(self):
   worker,sent=self.worker();worker.predict([b'x']*600)
   self.assertEqual([len(r['images']) for r in sent],[256,256,88])
+ def test_exact_wire_bytes_and_split_at_escaped_request_limit(self):
+  request_id='frame"\\\n\u2603:context'
+  images=[b'\xfb\xff',b'\xff',b'abc']
+  def line(offset,batch):
+   encoded=[base64.b64encode(i).decode() for i in batch]
+   return json.dumps(dict(id=f'{request_id}:{offset}',images=encoded))+'\n'
+  limit=len(line(0,images).encode())-1  # The worker checks the line without its newline.
+  for maximum,batches in [(limit,[(0,images)]),(limit-1,[(0,images[:2]),(2,images[2:])])]:
+   with self.subTest(maximum=maximum):
+    worker,_=self.worker()
+    stdin=worker.proc.stdin
+    with patch('crop_client.MAX_REQUEST_BYTES',maximum),patch.object(stdin,'write',wraps=stdin.write) as write:
+     results=worker.predict(images,request_id)
+    self.assertEqual([call.args[0] for call in write.call_args_list],[line(*batch) for batch in batches])
+    self.assertEqual([row['index'] for row in results],[0,1,2])
+ def test_missing_duplicate_or_reordered_results_are_rejected(self):
+  for indices in ([0],[0,0],[1,0]):
+   with self.subTest(indices=indices):
+    worker,_=self.worker()
+    worker.receive=lambda:dict(id='frame:0',version='test',results=[dict(index=i) for i in indices])
+    with self.assertRaises(CropWorkerError):
+     worker.predict([b'a',b'b'],'frame')
  def test_oversized_single_crop_fails_before_writing(self):
   worker,sent=self.worker()
   with patch('crop_client.MAX_REQUEST_BYTES',100),self.assertRaises(CropWorkerError):worker.predict([b'x'*100])
