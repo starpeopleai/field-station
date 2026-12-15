@@ -20,10 +20,8 @@ def local_summary(meta):
     # them repeatedly. Existing reference jobs retain their own provenance.
     if generation==status.get('generation') and segments[-1]['end']<status.get('coverage_start_pts',0):return None
     with closing(History(db)) as conn:
-        first=conn.execute('SELECT pts FROM frames WHERE generation=? ORDER BY pts LIMIT 1',(generation,)).fetchone()
-        last=conn.execute('SELECT pts FROM frames WHERE generation=? ORDER BY pts DESC LIMIT 1',(generation,)).fetchone()
-        if first is None:return None
-        bounds=(first[0],last[0])
+        bounds=conn.pts_bounds(generation)
+        if bounds is None:return None
         if segments[-1]['end']<bounds[0]:return None
         if segments[0]['start']<bounds[0]:return None
         # This returns a pending state, never permission for a duplicate M6 run.

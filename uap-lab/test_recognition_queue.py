@@ -30,6 +30,31 @@ class LocalQueueTests(unittest.TestCase):
   with closing(sqlite3.connect(self.data/'recognition/results.sqlite')) as db, db:db.execute('DELETE FROM frames WHERE sequence>20')
   with patch('recognition_review.mapping') as mapping:r=local_summary(self.meta);mapping.assert_not_called()
   self.assertEqual(r['state'],'waiting_local_analysis')
+ def test_partitioned_coverage_reads_each_database_once_and_sees_new_frames(self):
+  folder=self.data/'recognition'
+  (folder/'partitions').mkdir()
+  with closing(sqlite3.connect(folder/'results.sqlite')) as db, db:
+   db.execute('ATTACH DATABASE ? AS archive',(str(folder/'partitions/1.sqlite'),))
+   db.execute('CREATE TABLE archive.frames AS SELECT * FROM frames WHERE sequence<=30')
+   db.execute('DELETE FROM frames WHERE sequence<=30 OR sequence>56')
+   db.execute("INSERT INTO frames VALUES('other',0,10,'model-a','[]')")
+  with patch('recognition_review.mapping',return_value=self.origin) as mapping:
+   with patch('recognition_history.sqlite3.connect',wraps=sqlite3.connect) as connect:
+    self.assertEqual(local_summary(self.meta)['state'],'waiting_local_analysis')
+    self.assertEqual(connect.call_count,2)
+   mapping.assert_not_called()
+   # Exactly 50 ms short qualifies for mapping. All mapped frames must still exist.
+   with closing(sqlite3.connect(folder/'results.sqlite')) as db, db:
+    db.execute("INSERT INTO frames VALUES('run-a',57,1.95,'model-a','[]')")
+   result=local_summary(self.meta)
+   mapping.assert_called_once()
+   self.assertEqual(result['state'],'waiting_local_analysis')
+   self.assertEqual(result['processed_frames'],58)
+   with closing(sqlite3.connect(folder/'results.sqlite')) as db, db:
+    db.executemany("INSERT INTO frames VALUES('run-a',?,?,'model-a','[]')",[(i,1+i/60) for i in (58,59)])
+   result=local_summary(self.meta)
+   self.assertEqual(result['state'],'review_required')
+   self.assertEqual(result['suggested_label_counts'],{'unknown':1})
  def test_precoverage_retains_reference_path(self):
   lab.save(self.data/'recognition/status.json',{'generation':'run-a','coverage_start_pts':3})
   with patch('recognition_review.mapping') as mapping:self.assertIsNone(local_summary(self.meta));mapping.assert_not_called()

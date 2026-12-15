@@ -15,6 +15,8 @@ class PartitionTests(unittest.TestCase):
             store.close();store=RecognitionStore(path)
             self.assertEqual(store.load()[0]['last_sequence'],2)
             with closing(History(path)) as history:
+                self.assertIsNone(history.pts_bounds('absent'))
+                self.assertEqual(history.pts_bounds('run'),(0.,2.))
                 rows=list(history.execute('SELECT sequence,model,observations FROM frames WHERE generation=? AND sequence BETWEEN ? AND ? ORDER BY sequence',('run',0,2)))
                 self.assertEqual([r[0] for r in rows],[0,1,2])
                 self.assertEqual(history.execute('SELECT pts FROM frames WHERE generation=? ORDER BY pts DESC LIMIT 1',('run',)).fetchone(),(2.0,))
@@ -25,7 +27,9 @@ class PartitionTests(unittest.TestCase):
             path=Path(d)/'results.sqlite';store=RecognitionStore(path)
             store.add('run',dict(sequence=0,pts_seconds=0,received_epoch=0,observations=[]),'model');store.commit(dict(last_sequence=0),None)
             folder=path.parent/'partitions';folder.mkdir();db=sqlite3.connect(folder/'1.sqlite');store.db.backup(db);db.close()
-            with closing(History(path)) as history:self.assertEqual(len(list(history.execute('SELECT sequence,model,observations FROM frames WHERE generation=? ORDER BY sequence',('run',)))),1)
+            with closing(History(path)) as history:
+                self.assertEqual(history.pts_bounds('run'),(0.,0.))
+                self.assertEqual(len(list(history.execute('SELECT sequence,model,observations FROM frames WHERE generation=? ORDER BY sequence',('run',)))),1)
             store.close();store=RecognitionStore(path)
             self.assertEqual(store.db.execute('SELECT count(*) FROM frames').fetchone()[0],0);self.assertEqual(store.load()[0]['last_sequence'],0);store.close()
     def test_rollover_does_not_copy_free_pages(self):
