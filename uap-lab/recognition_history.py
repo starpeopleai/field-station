@@ -1,5 +1,6 @@
 """Read ordered native results across immutable partitions and the live database."""
 import heapq,itertools,sqlite3
+from contextlib import closing
 from pathlib import Path
 
 class History:
@@ -7,21 +8,39 @@ class History:
     def close(self):
         for db in self.connections:db.close()
         self.connections=[]
-    def execute(self,sql,params=()):
-        self.close();cursors=[]
-        # Open the live DB first and establish its read snapshot BEFORE enumerating
-        # partitions. During rollover, this sees either original rows or the shard.
-        db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=5)
-        def collect(db):
-            cursor=db.execute(sql,params);first=cursor.fetchone()
-            if first is None:db.close();return
-            if 'SELECT pts ' in sql:
-                cursors.append(iter([first]));db.close();return
-            self.connections.append(db);cursors.append(itertools.chain([first],cursor))
-        collect(db)
+
+    def _databases(self):
+        # Read the live DB before enumerating partitions. During rollover,
+        # this sees either the original rows or the published shard.
+        yield sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=5)
         for p in sorted((self.path.parent/'partitions').glob('*.sqlite')):
             if p.is_symlink():raise ValueError('Unsafe recognition partition')
-            db=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True,timeout=5);collect(db)
+            yield sqlite3.connect(p.as_uri()+'?mode=ro',uri=True,timeout=5)
+
+    def pts_bounds(self, generation):
+        """Read both ends of the frame_time index in one snapshot per database."""
+        self.close()
+        # Separate LIMITs allow two index seeks instead of a combined MIN/MAX scan.
+        sql = """SELECT pts, (SELECT pts FROM frames WHERE generation=?1
+                              ORDER BY pts DESC LIMIT 1)
+                 FROM frames WHERE generation=?1 ORDER BY pts LIMIT 1"""
+        bounds = None
+        for db in self._databases():
+            with closing(db):
+                row = db.execute(sql, (generation,)).fetchone()
+            if row is not None:
+                first, last = row
+                bounds = row if bounds is None else (min(bounds[0], first), max(bounds[1], last))
+        return bounds
+
+    def execute(self,sql,params=()):
+        self.close();cursors=[]
+        for db in self._databases():
+            cursor=db.execute(sql,params);first=cursor.fetchone()
+            if first is None:db.close();continue
+            if 'SELECT pts ' in sql:
+                cursors.append(iter([first]));db.close();continue
+            self.connections.append(db);cursors.append(itertools.chain([first],cursor))
         if 'SELECT pts ' in sql:
             values=[r[0] for c in cursors if (r:=next(c,None)) is not None]
             return Rows(iter([] if not values else [(max(values) if 'DESC' in sql else min(values),)]))
