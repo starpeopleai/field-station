@@ -1,5 +1,6 @@
 """Notify on the first anomalous frame; group repeats across unstable proposal IDs."""
 import hashlib,json,math,os,time,sqlite3
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont
 
@@ -77,6 +78,23 @@ def render_screenshot(frame,bounds,path):
  temporary=path.with_suffix('.tmp');image.save(temporary,format='PNG');temporary.replace(path)
  return [bx,by,mark_w,mark_h]
 
+def _nearest_group(groups, by_x, used, label, cx, cy, radius):
+ # A group outside the horizontal span cannot pass the radial gate.
+ if by_x is None:
+  start,end=0,len(groups)
+ else:
+  start=bisect_left(by_x,(cx-radius,))
+  end=bisect_right(by_x,(cx+radius,len(by_x)))
+ best=None
+ for k in range(start,end):
+  j=k if by_x is None else by_x[k][1]
+  g=groups[j]
+  if j in used or g.get('classification','anomalous')!=label:continue
+  distance=math.hypot(cx-g['cx'],cy-g['cy'])
+  # Original group order breaks ties even when visiting in x order.
+  if distance<=radius and (best is None or (distance,j)<best):best=(distance,j)
+ return best[1] if best is not None else None
+
 class AlertOutbox:
  def __init__(self,root,not_before=0):
   self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True);self.not_before=not_before;self.groups=[]
@@ -101,6 +119,7 @@ class AlertOutbox:
   pts=row['pts_seconds'];self.groups=[g for g in self.groups if g['generation']==generation and 0<=pts-g['last']<=(10 if g.get('notified') else 1)]
   self.satellite_checks={k:v for k,v in self.satellite_checks.items() if k[0]==generation and 0<=pts-v[0].start<=4}
   used=set();queued=0;changed=False
+  by_x=None
   for i in indices:
    obs=row['observations'][i]
    if obs.get('suggested_label') not in ('anomalous','not_anomalous'):continue
@@ -118,10 +137,13 @@ class AlertOutbox:
      self.satellite_checks.pop(identity,None)
    if row.get('retain_anomalous_only') is True and obs['suggested_label']=='not_anomalous':continue
    x,y,w,h=obs['box'];cx=x+w/2;cy=y+h/2
-   choices=[(math.hypot(cx-g['cx'],cy-g['cy']),j,g) for j,g in enumerate(self.groups) if j not in used and g.get('classification','anomalous')==obs['suggested_label']]
-   choice=min(choices,key=lambda t:t[0]) if choices else None
-   if choice and choice[0]<=max(64,2*max(w,h)):
-    _,j,g=choice;used.add(j)
+   # Moved and newly created groups are already used for this frame.
+   # Build the index only once, and skip sorting for sparse frames.
+   if by_x is None and len(indices)>=4 and len(self.groups)>=16:
+    by_x=sorted((g['cx'],j) for j,g in enumerate(self.groups))
+   j=_nearest_group(self.groups,by_x,used,obs['suggested_label'],cx,cy,max(64,2*max(w,h)))
+   if j is not None:
+    g=self.groups[j];used.add(j)
     if row['sequence']>g['sequence']:g['hits']+=1
     g.update(cx=cx,cy=cy,last=pts,sequence=row['sequence'])
    else:
