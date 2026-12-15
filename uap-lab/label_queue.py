@@ -1,5 +1,6 @@
 """Fast human labeling of saved detection crops; never auto-completes a session."""
 import hashlib,json,re,time,os
+from functools import lru_cache
 from pathlib import Path
 from email_training import LABELS,store_review,canonical_label
 
@@ -244,20 +245,38 @@ def label_video_frame(data,body):
  return dict(saved=True,id=key,label=category,annotation_id=aid,kind='video',scope='displayed_frame')
 
 
+def _sample_ids(records,requested):
+ return tuple(r.get('sample_id',r['event_id']) for r in records if r.get('event_id') in requested)
+
+def _check_manifest_fresh(examples,mtime_ns):
+ if examples.stat().st_mtime_ns>mtime_ns:raise ValueError('Stale index')
+
+@lru_cache(maxsize=8)
+def _manifest_samples(manifest,mtime_ns,identity,requested):
+ # Repeated polls of the same cards only need the sample IDs. Never cache
+ # labels, deletions or receipts, and let failed reads retry on the next poll.
+ records=read(manifest,{})['examples']
+ # A save during the read makes even malformed rows irrelevant.
+ _check_manifest_fresh(manifest.parent/'examples',mtime_ns)
+ return _sample_ids(records,requested)
+
 def review_status(data, items):
  """Reconcile displayed cards against authoritative saved review records."""
  if not isinstance(items,list) or len(items)>500:raise ValueError('Choose at most 500 queue items')
  for item in items:
   if not isinstance(item,dict) or item.get('kind') not in ('video','detection') or not re.fullmatch('[a-f0-9]{32}',str(item.get('id',''))):raise ValueError('Invalid queue item')
  data=Path(data);lease_videos(data,[item['id'] for item in items]);examples=data/'email-reviews/examples';manifest=data/'email-reviews/training-manifest.json'
+ requested=frozenset(item['id'] for item in items if item['kind']=='detection')
  try:
-  index=read(manifest,{})['examples']
-  if examples.stat().st_mtime_ns>manifest.stat().st_mtime_ns:raise ValueError('Stale index')
- except (OSError,ValueError,KeyError):index=[read(p,{}) for p in examples.glob('*/review.json')]
- requested={item['id'] for item in items if item['kind']=='detection'};reviewed=set();saved_labels={}
- for record in index:
-  if record.get('event_id') not in requested:continue
-  sample=record.get('sample_id',record.get('event_id',''))
+  stat=manifest.stat()
+  identity=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_ctime_ns)
+  _check_manifest_fresh(examples,stat.st_mtime_ns)
+  samples=_manifest_samples(manifest,stat.st_mtime_ns,identity,requested)
+  _check_manifest_fresh(examples,stat.st_mtime_ns)
+ except (OSError,ValueError,KeyError):
+  samples=_sample_ids((read(p,{}) for p in examples.glob('*/review.json')),requested)
+ reviewed=set();saved_labels={}
+ for sample in samples:
   if not re.fullmatch('[a-f0-9]{32}',str(sample)):continue
   current=read(examples/sample/'review.json',{})
   if current.get('human_confirmed') and not current.get('deleted'):
