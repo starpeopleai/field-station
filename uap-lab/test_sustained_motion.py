@@ -15,6 +15,28 @@ class SustainedRecordingTests(unittest.TestCase):
         objects=[] if x is None else [dict(box=[x,10,3,3],suggested_label='anomalous' if positive else 'not_anomalous')]
         self.recorder.update('run-1',dict(pts_seconds=t,received_epoch=1000+t,sequence=int(10*t),observations=objects),'v1')
 
+    def associations(self,t,centers,label):
+        objects=[dict(box=[x-2,y-2,4,4],suggested_label=label) for x,y in centers]
+        self.recorder.update('run-1',dict(pts_seconds=t,received_epoch=1000+t,sequence=int(10*t),observations=objects),'v1')
+        return [(track['x'],track['y'],track['seen']) for track in self.recorder.tracks]
+
+    def test_nearest_match_keeps_input_order_on_ties_and_consumes_once(self):
+        self.associations(0,[(100,100),(110,100),(300,100)],'anomalous')
+        tracks=self.associations(1,[(105,100),(95,100),(301,125),(310,100)],'unknown')
+        self.assertEqual(tracks,[(105,100,1),(95,100,1),(310,100,1)])
+
+    def test_distance_limit_is_inclusive_and_unmatched_observations_seed_in_order(self):
+        self.associations(0,[(100,100),(300,100),(500,100)],'anomalous')
+        # At one second the radius is 57. A small horizontal offset alone
+        # does not qualify a point outside the circle.
+        tracks=self.associations(1,[(558,100),(301,157),(43,100)],'anomalous')
+        self.assertEqual(tracks,[(43,100,1),(300,100,0),(500,100,0),(558,100,1),(301,157,1)])
+
+    def test_two_second_gap_caps_match_radius_at_one_hundred(self):
+        self.associations(0,[(150,100),(500,100)],'anomalous')
+        tracks=self.associations(2,[(210,180),(601,100)],'not_anomalous')
+        self.assertEqual(tracks,[(210,180,2),(500,100,0)])
+
     def test_continuous_pass_survives_restart_and_blink(self):
         for t in range(20,150):
             if t==68:self.recorder=SustainedMotion(self.root)
