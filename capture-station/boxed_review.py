@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -60,20 +61,29 @@ class BoxedReview:
         search=query.get('search',[''])[0].lower();kind=query.get('object',['all'])[0];reviewed=query.get('review',['all'])[0]
         index=load(self.collection/'classification-index.json',{});items=[];counts=dict(total=0,reviewed=0,training_ready=0)
         records={p.name[:-5]:load(p,{}) for p in self.records.glob('*.json')} if self.records.exists() else {}
-        for p in sorted(self.collection.glob('*.jpg'),reverse=True):
-            if not KEY.fullmatch(p.name):continue
-            record=records.get(p.name,{});review=record.get('human_review',{});counts['total']+=1
+        # All keys share one directory. Sort names and fetch versions only for this page.
+        try:
+            names=os.listdir(self.collection)
+        except OSError:
+            names=[]  # Match glob's empty result for an unavailable collection.
+        names.sort(reverse=True)
+        total=0
+        for key in names:
+            if not KEY.fullmatch(key):continue
+            record=records.get(key,{});review=record.get('human_review',{});counts['total']+=1
             counts['reviewed']+=bool(review);counts['training_ready']+=bool(record.get('training_ready'))
-            labels=sorted({r['object'] for r in review.get('regions',[])}) if review else index.get(p.name,{}).get('objects',['unknown'])
+            labels=sorted({r['object'] for r in review.get('regions',[])}) if review else index.get(key,{}).get('objects',['unknown'])
             if review and not review['regions']:labels=['no_object']
-            if search and search not in p.name.lower():continue
+            if search and search not in key.lower():continue
             if kind!='all' and kind not in labels:continue
             if reviewed=='reviewed' and not review:continue
             if reviewed=='unreviewed' and review:continue
             if reviewed=='training_ready' and not record.get('training_ready'):continue
-            items.append(dict(key=p.name,labels=labels,reviewed=bool(review),training_ready=bool(record.get('training_ready')),
-                version=p.stat().st_mtime_ns,image_url='/api/boxed-review/image?key='+p.name))
-        return dict(items=items[offset:offset+limit],total=len(items),offset=offset,limit=limit,counts=counts,
+            total+=1
+            if total<=offset or len(items)>=limit:continue
+            items.append(dict(key=key,labels=labels,reviewed=bool(review),training_ready=bool(record.get('training_ready')),
+                version=(self.collection/key).stat().st_mtime_ns,image_url='/api/boxed-review/image?key='+key))
+        return dict(items=items,total=total,offset=offset,limit=limit,counts=counts,
                     objects=OBJECTS,shapes=SHAPES)
     def detail(self,key):
         sid,eid,folder,boxed,event=self.event(key)
