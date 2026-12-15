@@ -1,9 +1,45 @@
 import json,tempfile,unittest
 from pathlib import Path
-from temporal_model import fit
+from unittest.mock import patch
+import numpy as np
+from temporal_model import FEATURES,fit
 from temporal_runtime import TemporalRuntime
 from native_tracks import NativeTracks
 class TemporalRuntimeTests(unittest.TestCase):
+ def test_bounded_batches_match_individual_predictions_and_history(self):
+  runtime=TemporalRuntime('synthetic')
+  runtime.scale=np.ones(len(FEATURES))
+  runtime.bank=np.zeros((2048,len(FEATURES)))
+  # Identical distances must pick the first label, including its motion check.
+  runtime.labels=['satellite']+['bird']*2047
+  tracks={i:{} for i in range(35)}
+  reference={i:{} for i in tracks}
+  for frame,pts in enumerate((0.,.017,.050,.067)):
+   rows=[dict(proposed_track_id=i,box=[10*i+frame*(i%4),10,8,8],
+              shape_descriptor=[frame/10]*64) for i in reversed(tracks)]
+   expected=[]
+   for row in rows:
+    result=runtime.observe(row,reference[row['proposed_track_id']],pts,1000,500)
+    expected.append(dict(row,temporal=result) if result is not None else row.copy())
+   with patch('temporal_runtime.np.mean',wraps=np.mean) as mean:
+    runtime.observe_many(rows,tracks,pts,1000,500)
+   self.assertEqual(rows,expected)
+   self.assertEqual(tracks,reference)
+   sizes=[call.args[0].shape[:2] for call in mean.call_args_list]
+   self.assertEqual(sizes,[(16,2048),(16,2048),(3,2048)] if frame>=2 else [])
+
+ def test_bank_larger_than_pair_budget_still_searches_last_window(self):
+  runtime=TemporalRuntime('synthetic')
+  runtime.scale=np.ones(len(FEATURES))
+  runtime.bank=np.ones((32769,len(FEATURES)))
+  runtime.bank[-1]=0
+  runtime.labels=['bird']*32768+['plane']
+  tracks={0:{},1:{}}
+  for frame in range(3):
+   rows=[dict(proposed_track_id=i,box=[i,0,8,8],shape_descriptor=[0]*64) for i in tracks]
+   runtime.observe_many(rows,tracks,frame/60,100,100)
+  self.assertEqual([row['temporal']['nearest_label'] for row in rows],['plane','plane'])
+
  def test_turns_shape_and_restart_history_use_real_observations(self):
   with tempfile.TemporaryDirectory() as tmp:
    root=Path(tmp);path=root/'model.json';points=[dict(source_sha256='a',track_id='a',time=i/60,label='bird',bounds=dict(x=x,y=.2,w=.05,h=.05),shape_descriptor=[i/10]*64) for i,x in enumerate((.1,.11,.1))];path.write_text(json.dumps({'id':'model-one','temporal':fit(points)}))
@@ -24,7 +60,6 @@ class TemporalRuntimeTests(unittest.TestCase):
 
  def test_retired_examples_are_preserved_but_not_loaded(self):
   with tempfile.TemporaryDirectory() as tmp:
-   from temporal_model import FEATURES
    path=Path(tmp)/'model.json'
    model={'id':'historic','temporal':{'state':'trained','feature_names':FEATURES,'scale':[1]*len(FEATURES),'samples':[{'label':label,'features':[0]*len(FEATURES)} for label in ('house','antenna','telephone_pole','bird')]}}
    path.write_text(json.dumps(model));original=path.read_bytes()
