@@ -7,14 +7,20 @@ DEFAULTS=dict(color_evidence=False,color_score_boost=.1,multicolor_score_boost=.
 def features(raw,minimum_saturation=.45,settings=None):
  rule={**DEFAULTS,**(settings or {})}
  with Image.open(io.BytesIO(raw)) as source:
-  image=source.convert('RGB');image.thumbnail((int(rule['color_analysis_size']),int(rule['color_analysis_size'])));rgb=np.asarray(image,dtype=np.float32)/255
- maximum=rgb.max(axis=2);minimum=rgb.min(axis=2);saturation=(maximum-minimum)/np.maximum(maximum,1e-6)
+  image=source.convert('RGB');image.thumbnail((int(rule['color_analysis_size']),int(rule['color_analysis_size'])))
+ # Normalization preserves channel order. Compare the three bytes directly,
+ # then normalize both extrema before doing any float32 saturation arithmetic.
+ rgb=np.asarray(image)
+ red,green,blue=rgb[:,:,0],rgb[:,:,1],rgb[:,:,2]
+ maximum=np.maximum(np.maximum(red,green),blue).astype(np.float32)/255
+ minimum=np.minimum(np.minimum(red,green),blue).astype(np.float32)/255
+ saturation=(maximum-minimum)/np.maximum(maximum,1e-6)
  # Exclude black background, near-white clipping, and isolated colored pixels.
  foreground=(maximum>=max(rule['color_brightness_floor'],float(np.quantile(maximum,rule['color_foreground_quantile']))))&(minimum<rule['color_clipping_limit'])
  bright=int(foreground.sum());colored=foreground&(saturation>=minimum_saturation);count=int(colored.sum())
  diversity=0.
  if count>=rule['minimum_colored_pixels']:
-  hsv=np.asarray(image.convert('HSV'),dtype=np.float32)/255;hues=hsv[:,:,0][colored]
+  hues=np.asarray(image.convert('HSV'))[:,:,0][colored].astype(np.float32)/255
   resultant=abs(np.exp(2j*np.pi*hues).mean());diversity=float(1-resultant)
  return dict(bright_pixels=bright,colored_pixels=count,colored_fraction=count/bright if bright else 0.,diversity=diversity)
 

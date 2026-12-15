@@ -1,4 +1,5 @@
 import io,unittest
+from itertools import permutations
 from PIL import Image
 from color_decision import apply
 class ColorTests(unittest.TestCase):
@@ -17,3 +18,21 @@ class ColorTests(unittest.TestCase):
   im=Image.new('RGB',(16,16),'red');im.paste('blue',(0,0,8,16));out=io.BytesIO();im.save(out,format='PNG');p={'scores':{'anomalous':.5,'not_anomalous':.5}}
   result=apply(p,out.getvalue(),{'color_decision':{'color_evidence':True,'color_score_boost':.2,'multicolor_score_boost':.2}})
   self.assertTrue(result['color_evidence']['multicolor']);self.assertAlmostEqual(result['scores']['anomalous'],.7)
+ def test_channel_order_and_ties_at_color_thresholds(self):
+  # Eight pixels meet the brightness and saturation floors exactly.
+  pixels=[*permutations((200,100,150)),(200,100,200),(100,200,100)]
+  pixels.extend([(200,101,101),(200,200,200),  # bright but below saturation
+                 (255,255,255),(255,254,254),  # at or above the clipping limit
+                 (0,0,0),(99,0,0),(0,99,0),(0,0,99)])
+  image=Image.new('RGB',(4,4))
+  image.putdata(pixels)
+  out=io.BytesIO()
+  image.save(out,format='PNG')
+  rule=dict(color_evidence=True,minimum_color_saturation=.5,minimum_color_fraction=.8,
+            color_brightness_floor=200/255,color_clipping_limit=254/255,color_foreground_quantile=0)
+  result=apply({'scores':{'anomalous':.7,'not_anomalous':.3}},out.getvalue(),{'color_decision':rule})
+  stats=result['color_evidence']
+  self.assertEqual((stats['bright_pixels'],stats['colored_pixels'],stats['colored_fraction']),(10,8,.8))
+  self.assertTrue(stats['qualified'])
+  self.assertTrue(stats['multicolor'])
+  self.assertEqual(result['scores']['anomalous'],.85)
