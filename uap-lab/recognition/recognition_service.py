@@ -29,7 +29,9 @@ def atomic(path,value):
  temp=path.with_suffix('.tmp');temp.write_text(json.dumps(value));temp.replace(path)
 
 def verify_source(source,expected):
- if hashlib.sha256(source.read_bytes()).hexdigest()!=expected:raise ValueError('Native segment checksum mismatch')
+ with source.open('rb') as stream:
+  digest=hashlib.file_digest(stream,'sha256')
+ if digest.hexdigest()!=expected:raise ValueError('Native segment checksum mismatch')
  return True
 
 def read_index(folder,offset):
