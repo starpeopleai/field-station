@@ -64,8 +64,12 @@ class BoxedReview:
             if not KEY.fullmatch(p.name):continue
             record=records.get(p.name,{});review=record.get('human_review',{});counts['total']+=1
             counts['reviewed']+=bool(review);counts['training_ready']+=bool(record.get('training_ready'))
-            labels=sorted({r['object'] for r in review.get('regions',[])}) if review else index.get(p.name,{}).get('objects',['unknown'])
-            if review and not review['regions']:labels=['no_object']
+            if review:
+                labels=sorted({r['object'] for r in review['regions']}) or ['no_object']
+            else:
+                entry=index.get(p.name)
+                labels=entry.get('objects') if isinstance(entry,dict) else None
+                if not isinstance(labels,(list,str,dict)):labels=['unknown']
             if search and search not in p.name.lower():continue
             if kind!='all' and kind not in labels:continue
             if reviewed=='reviewed' and not review:continue

@@ -59,7 +59,7 @@ def removal_labels(target,name,old,entry):
     for dimension,categories in DIMENSIONS:
         current=entry.get(dimension)
         if not isinstance(current,(list,str,dict)):return None
-        prior=old.get(dimension,[]) if isinstance(old,dict) else None
+        prior=old.get(dimension) if isinstance(old,dict) else None
         # Strings and mappings have the same membership semantics used to
         # restore legacy copies. Only scan other paths for unreadable labels.
         if not isinstance(prior,(list,str,dict)):
@@ -92,14 +92,15 @@ def organize_classified(target,data):
         event=cache[sid].get(eid,{})
         c=effective_classification(event)
         old=previous.get(source.name)
-        if old is None:old={}
         if c.get('state')=='completed':
             objects={r.get('object',{}).get('label','unknown') for r in c.get('regions',[])} & OBJECTS
             shapes={r.get('shape',{}).get('label','unresolved') for r in c.get('regions',[])} & SHAPES
             entry=dict(objects=sorted(objects or ({'no_object'} if event.get('human_review',{}).get('no_object') else {'unknown'})),shapes=sorted(shapes or {'unresolved'}))
-        elif old=={}:entry=dict(objects=['unknown'],shapes=['unreviewed'])
-        else:entry=old
-        prior=removal_labels(target,source.name,old,entry)
+        else:entry=old or dict(objects=['unknown'],shapes=['unreviewed'])
+        # Only a new key has no prior memberships. Even an explicit null
+        # can have copies left over from an earlier classification.
+        if source.name in previous:prior=removal_labels(target,source.name,old,entry)
+        else:prior=dict(objects=[],shapes=[])
         if prior is None:
             index[source.name]=old
             invalid.add(source.name)

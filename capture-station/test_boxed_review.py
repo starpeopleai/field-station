@@ -157,6 +157,62 @@ class BoxedReviewTests(TestCase):
         self.assertEqual((collection/'classified/shapes/unreviewed'/other).read_bytes(),b'other boxed frame')
         self.assertEqual(load(path)[other],index[other])
 
+    def test_null_entry_cannot_hide_old_copies_on_correction_or_expiry(self):
+        self.review.save_review(self.body())
+        collection=self.review.collection
+        path=collection/'classification-index.json'
+        save(path,{self.key:None})
+        old=[collection/'classified'/label/self.key for label in ('objects/bird','shapes/round')]
+        original=[p.read_bytes() for p in old]
+        body=self.body()
+        body['regions'][0].update(object='anomalous',shape='elongated')
+        package=self.data/'anomalous'/(self.sid+'--'+self.eid)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError,'Invalid classification'):
+                self.review.save_review(body)
+            self.assertEqual(load(path),{self.key:None})
+            self.assertEqual([p.read_bytes() for p in old],original)
+            self.assertEqual(self.review.listing({})['items'][0]['labels'],['anomalous'])
+            self.assertEqual(load(package/'event.json')['human_review']['regions'],body['regions'])
+        evidence={p.name:p.read_bytes() for p in package.iterdir()}
+        self.assertEqual(len(evidence),6)
+        for source in self.folder.glob('motion-*'):source.unlink()
+        with self.assertRaisesRegex(ValueError,'Invalid classification'):
+            sync_boxed(self.data)
+        self.assertEqual(load(path),{self.key:None})
+        self.assertEqual([p.read_bytes() for p in old],original)
+        self.assertEqual({p.name:p.read_bytes() for p in package.iterdir()},evidence)
+
+    def test_falsey_entries_without_events_recover_only_without_conflicts(self):
+        collection=self.review.collection
+        key=self.key.replace(self.eid,'0000000000000001')
+        (collection/key).write_bytes(b'boxed only')
+        sync_boxed(self.data)
+        path=collection/'classification-index.json'
+        conflict=collection/'classified/shapes/round'/key
+        for value in (None,False,0,[],'',{}):
+            with self.subTest(entry=value):
+                index=load(path)
+                index[key]=value
+                save(path,index)
+                conflict.write_bytes(b'keep')
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError,'Invalid classification'):
+                        sync_boxed(self.data)
+                    self.assertEqual(load(path),index)
+                    self.assertEqual(conflict.read_bytes(),b'keep')
+                    items=self.review.listing({'object':['unknown']})['items']
+                    self.assertEqual([item['key'] for item in items],[self.key,key])
+                    self.assertEqual(items[1]['labels'],['unknown'])
+                conflict.unlink()
+                copies=[collection/'classified'/label/key for label in ('objects/unknown','shapes/unreviewed')]
+                for copy in copies:copy.unlink()
+                for _ in range(2):
+                    sync_boxed(self.data)
+                    self.assertEqual(load(path)[key],dict(objects=['unknown'],shapes=['unreviewed']))
+                    self.assertEqual(self.review.listing({})['items'][1]['labels'],['unknown'])
+                    for copy in copies:self.assertEqual(copy.read_bytes(),b'boxed only')
+
     def test_classification_symlink_error_still_preserves_evidence(self):
         sync_boxed(self.data)
         collection=self.review.collection
