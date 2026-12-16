@@ -2,6 +2,7 @@
 import math
 import sqlite3
 from contextlib import closing
+from itertools import batched
 from pathlib import Path
 
 def bounds(start,end):
@@ -20,13 +21,40 @@ def bounds(start,end):
 def includes(stamp,start,end):
     return isinstance(stamp,(int,float)) and (start is None or stamp>=start) and (end is None or stamp<end+1)
 
+def _capture_times(path,rows,reviews):
+    query='SELECT id,captured,pts FROM events WHERE captured IS NOT NULL'
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        needed=set()
+        total=None
+        for row in rows:
+            event=row.get('video_id') or row['id']
+            # Reviewed frames may need a PTS offset even with a detection time.
+            if row.get('detected_epoch') and (event,row.get('sample_id') or event) not in reviews:
+                continue
+            if total is None:
+                total=db.execute('SELECT count(*) FROM events').fetchone()[0]
+            needed.add(event)
+            # Prefer a sequential scan once at least 1/8 of history is needed.
+            if len(needed)*8 >= total:
+                needed.clear()
+                return {key:(epoch,pts) for key,epoch,pts in db.execute(query)}
+
+        db.execute('BEGIN')  # Keep a single read snapshot across lookup batches.
+        times={}
+        for batch in batched(needed,500):
+            placeholders=','.join('?'*len(batch))
+            for key,epoch,pts in db.execute(f'{query} AND id IN ({placeholders})',batch):
+                times[key]=(epoch,pts)
+        return times
+
 def filter_objects(data,rows,records,start,end):
+    reviews={(r.get('event_id'),r.get('sample_id') or r.get('event_id')):r for r in records}
     times={}
     path=Path(data)/'observation-metrics/capture-times-v3.sqlite3'
     if path.is_file():
-        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
-            times={key:(epoch,pts) for key,epoch,pts in db.execute('SELECT id,captured,pts FROM events WHERE captured IS NOT NULL')}
-    reviews={(r.get('event_id'),r.get('sample_id') or r.get('event_id')):r for r in records}
+        if iter(rows) is rows:
+            rows=list(rows)
+        times=_capture_times(path,rows,reviews)
     result=[]
     for row in rows:
         event=row.get('video_id') or row['id']
