@@ -2,12 +2,18 @@
 import hashlib
 import json
 import os
+import random
+import sqlite3
 import tempfile
+import tracemalloc
+from contextlib import closing
+from math import ceil
 from pathlib import Path
 from statistics import median
 from time import monotonic, perf_counter_ns, process_time_ns
 from unittest.mock import patch
 
+import capture_time_filter
 import detection_library
 import manual_recordings
 from recognition.recognition_alerts import feed_row
@@ -73,6 +79,89 @@ def benchmark_views(baseline=None):
             for unit, times in zip(('wall', 'CPU'), zip(*values)):
                 print(f'10000 objects, {name}, {unit} ms/page '
                       f'{median(times):.3f} ({min(times):.3f}–{max(times):.3f})')
+
+
+def benchmark_capture_suite(baseline=None, *, trials=20):
+    benchmark_capture_times(baseline, trials=trials)
+    benchmark_capture_times(baseline, dense=True, trials=trials)
+    for percent in (75, 90):
+        for randomized in (False, True):
+            benchmark_capture_times(baseline, missing_percent=percent, random_missing=randomized, trials=trials)
+    for shift in (0, 125):
+        benchmark_capture_times(baseline, missing_percent=90, periodic_shift=shift, trials=trials)
+
+
+def benchmark_capture_times(baseline=None, *, dense=False, missing_percent=0, random_missing=False,
+                            periodic_shift=None, trials=20):
+    """Compare warm date-filtered pages, including legacy queues without detection times."""
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CAPTURE_STATION_ROOT=tmp, XDG_RUNTIME_DIR=''):
+        data = fixture(Path(tmp), 0, detections=10000)
+        epoch = 1700000000
+        if not dense and not missing_percent:
+            for i, row in enumerate(detection_library._CACHE[str(data)][1]):
+                row['detected_epoch'] = epoch+i/2
+        reviews = [dict(event_id=f'{i:032x}', reviewed_epoch=epoch+10000+i, human_confirmed=True,
+                        label='anomalous' if i%3 == 0 else 'not_anomalous', pts_seconds=2.25)
+                   for i in range(0, 10000, 10)]
+        (data/'email-reviews').mkdir()
+        (data/'email-reviews/training-manifest.json').write_text(json.dumps(dict(examples=reviews)))
+        path = data/'observation-metrics/capture-times-v3.sqlite3'
+        path.parent.mkdir()
+        ids = list(range(10000 if dense else 100000))
+        random.Random(73).shuffle(ids)
+        # Keep timestamps for the lowest IDs (the visible queue), or distribute them independently.
+        timed = range(len(ids) * (100 - missing_percent) // 100)
+        if periodic_shift is not None:
+            # Rotate insertion order so both phases have exactly the same timed IDs.
+            width = 1250 * (100 - missing_percent) // 100
+            timed = {key for pos, key in enumerate(ids) if pos % 1250 < width}
+            ids = ids[-periodic_shift:] + ids[:-periodic_shift]
+        elif random_missing:
+            timed = set(random.Random(41).sample(range(len(ids)), len(timed)))
+        print(f'{len(ids)} events, {missing_percent}% missing, random={random_missing}, shift={periodic_shift}')
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('CREATE TABLE events(id TEXT PRIMARY KEY, captured REAL, pts REAL, prediction TEXT)')
+            db.executemany('INSERT INTO events VALUES (?, ?, 2, ?)',
+                           ((f'{i:032x}', epoch+i/2 if i in timed else None, 'anomalous') for i in ids))
+
+        def request():
+            return detection_library.shared_page(data, 'all', '', 100, classification='all', review_status='all',
+                                                 captured_from=epoch+1000, captured_to=epoch+1999)
+
+        versions = {'current': capture_time_filter.filter_objects}
+        if baseline is not None:
+            versions['baseline'] = baseline.filter_objects
+        expected = request()
+        matches = [i for i in range(2000, 4000) if i in timed]
+        assert expected['total'] == len(matches)
+        assert expected['counts']['human_reviewed'] == sum(i%10 == 0 for i in matches)
+        print('Page SHA256', hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest())
+        samples = {name: [] for name in versions}
+        for trial in range(trials+2):
+            for name in (versions if trial%2 == 0 else reversed(versions)):
+                with patch.object(capture_time_filter, 'filter_objects', versions[name]):
+                    wall, cpu = perf_counter_ns(), process_time_ns()
+                    result = request()
+                    elapsed = (perf_counter_ns()-wall)/1e6, (process_time_ns()-cpu)/1e6
+                assert result == expected
+                if trial >= 2:
+                    samples[name].append(elapsed)
+        for name, values in samples.items():
+            for unit, times in zip(('wall', 'CPU'), zip(*values)):
+                p95 = sorted(times)[ceil(0.95*len(times))-1]
+                print(f'{name}, {unit} ms/page median {median(times):.3f}, p95 {p95:.3f} '
+                      f'({min(times):.3f}–{max(times):.3f})')
+            with patch.object(capture_time_filter, 'filter_objects', versions[name]):
+                tracemalloc.start()
+                try:
+                    result = request()
+                    assert result == expected
+                    print(f'{name}, peak Python MiB {tracemalloc.get_traced_memory()[1]/2**20:.3f}')
+                finally:
+                    tracemalloc.stop()
+        if baseline is not None:
+            slower = sum(a[0] > b[0] for a, b in zip(samples['current'], samples['baseline']))
+            print(f'Current slower in {slower}/{len(samples["current"])} paired wall trials')
 
 
 def benchmark(data, count):
