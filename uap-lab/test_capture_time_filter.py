@@ -85,8 +85,7 @@ class CaptureTimeFilterTests(unittest.TestCase):
         self.assertEqual(filter_objects(self.data, rows, records, 0, 101),
                          [dict(id='missing', captured_epoch=42)])
 
-    def test_legacy_queue_scans_when_most_history_has_no_timestamp(self):
-        rows = [dict(id=str(i)) for i in range(250, 750)]
+    def assert_scans(self, rows, start, end, expected):
         connect = sqlite3.connect
         statements = []
 
@@ -95,13 +94,30 @@ class CaptureTimeFilterTests(unittest.TestCase):
             db.set_trace_callback(statements.append)
             return db
 
+        with patch('capture_time_filter.sqlite3.connect', side_effect=instrument):
+            result = filter_objects(self.data, rows, [], start, end)
+        self.assertEqual(result, expected)
+        self.assertFalse(any(' IN (' in sql.upper() for sql in statements))
+
+    def test_legacy_queue_scans_when_most_history_has_no_timestamp(self):
+        rows = [dict(id=str(i)) for i in range(250, 750)]
         for timed in (1250, 500):
             with self.subTest(timed=timed):
                 with self.db:
                     self.db.execute('UPDATE events SET captured=NULL WHERE rowid>?', (timed,))
-                statements.clear()
-                with patch('capture_time_filter.sqlite3.connect', side_effect=instrument):
-                    result = filter_objects(self.data, rows, [], 598, 600)
-                self.assertEqual(result, [dict(id=str(i), captured_epoch=100+i)
-                                          for i in range(498, min(timed, 501))])
-                self.assertFalse(any(' IN (' in sql.upper() for sql in statements))
+                self.assert_scans(rows, 598, 600, [dict(id=str(i), captured_epoch=100+i)
+                                                   for i in range(498, min(timed, 501))])
+
+    def test_legacy_queue_scans_for_aligned_and_shifted_timestamp_blocks(self):
+        # 16 periods. Sampling only the first 32 rows of each misses every gap.
+        with self.db:
+            self.db.executemany('INSERT INTO events(id) VALUES (?)', ((str(i),) for i in range(5000, 20000)))
+        rows = [dict(id=str(i)) for i in reversed(range(2000))]
+        for shift in (0, 125):
+            with self.subTest(shift=shift):
+                with self.db:
+                    self.db.execute('''UPDATE events SET captured=CASE
+                        WHEN (rowid-1)%1250 BETWEEN ? AND ? THEN rowid+99 END''', (shift, shift+124))
+                expected = [dict(id=str(i), captured_epoch=100+i) for i in reversed(range(2000))
+                            if shift <= i%1250 < shift+125]
+                self.assert_scans(rows, 100, 2099, expected)

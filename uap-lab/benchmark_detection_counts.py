@@ -87,9 +87,12 @@ def benchmark_capture_suite(baseline=None, *, trials=20):
     for percent in (75, 90):
         for randomized in (False, True):
             benchmark_capture_times(baseline, missing_percent=percent, random_missing=randomized, trials=trials)
+    for shift in (0, 125):
+        benchmark_capture_times(baseline, missing_percent=90, periodic_shift=shift, trials=trials)
 
 
-def benchmark_capture_times(baseline=None, *, dense=False, missing_percent=0, random_missing=False, trials=20):
+def benchmark_capture_times(baseline=None, *, dense=False, missing_percent=0, random_missing=False,
+                            periodic_shift=None, trials=20):
     """Compare warm date-filtered pages, including legacy queues without detection times."""
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CAPTURE_STATION_ROOT=tmp, XDG_RUNTIME_DIR=''):
         data = fixture(Path(tmp), 0, detections=10000)
@@ -108,9 +111,14 @@ def benchmark_capture_times(baseline=None, *, dense=False, missing_percent=0, ra
         random.Random(73).shuffle(ids)
         # Keep timestamps for the lowest IDs (the visible queue), or distribute them independently.
         timed = range(len(ids) * (100 - missing_percent) // 100)
-        if random_missing:
+        if periodic_shift is not None:
+            # Rotate insertion order so both phases have exactly the same timed IDs.
+            width = 1250 * (100 - missing_percent) // 100
+            timed = {key for pos, key in enumerate(ids) if pos % 1250 < width}
+            ids = ids[-periodic_shift:] + ids[:-periodic_shift]
+        elif random_missing:
             timed = set(random.Random(41).sample(range(len(ids)), len(timed)))
-        print(f'{len(ids)} events, {missing_percent}% missing, random={random_missing}')
+        print(f'{len(ids)} events, {missing_percent}% missing, random={random_missing}, shift={periodic_shift}')
         with closing(sqlite3.connect(path)) as db, db:
             db.execute('CREATE TABLE events(id TEXT PRIMARY KEY, captured REAL, pts REAL, prediction TEXT)')
             db.executemany('INSERT INTO events VALUES (?, ?, 2, ?)',

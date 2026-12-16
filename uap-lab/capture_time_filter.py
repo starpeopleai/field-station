@@ -1,5 +1,6 @@
 """Resolve capture times independently of review and queue insertion times."""
 import math
+import random
 import sqlite3
 from contextlib import closing
 from itertools import batched
@@ -27,9 +28,15 @@ def _scan_threshold(db):
     last=db.execute('SELECT max(rowid) FROM events').fetchone()[0] or 0
     width=32
     stride=max(width,math.ceil(last/16))
-    timed=sum(db.execute('SELECT count(captured) FROM events WHERE rowid BETWEEN ? AND ?',
-                         (start,start+width-1)).fetchone()[0]
-              for start in range(1,last+1,stride))
+    # Vary the offset within each stride so periodic gaps don't line up with
+    # every probe. A local seed keeps the plan stable across repeated polls.
+    rng=random.Random(0)
+    timed=0
+    for first in range(1,last+1,stride):
+        size=min(stride,last-first+1)
+        start=first+rng.randint(0,max(0,size-width))
+        timed+=db.execute('SELECT count(captured) FROM events WHERE rowid BETWEEN ? AND ?',
+                          (start,start+width-1)).fetchone()[0]
     # Scan at 1/8 of estimated timed rows. Even a NULL-only scan has a cost,
     # so keep indexed lookups for very small requests.
     return max(last/64,timed*stride/width/8)
