@@ -10,9 +10,13 @@ import numpy as np
 from native_motion import NativeMotion
 
 
-def sequence(base, offsets):
+def sequence(base, offsets, *, exposure=False):
     for i in range(60):
-        frame = base.copy()
+        if exposure:
+            # Exercise the full exposure count on every frame.
+            frame = base + 20 if i % 2 else base - 20
+        else:
+            frame = base.copy()
         for dx, dy in offsets:
             cv2.circle(frame, (450 + 3*i + dx, 330 + i + dy), 12, 50, -1)
         yield frame, (i + 1) * 1001 / 60000
@@ -23,11 +27,15 @@ def benchmark(baseline):
     base = np.random.default_rng(731).integers(157, 164, (1080, 1920), dtype=np.uint8)
     versions = {'baseline': baseline, 'current': NativeMotion}
     for scene, offsets in [('single', [(0, 0)]), ('nearby', [(0, 0), (65, 0)]),
-                           ('spread', [(0, 0), (1100, 500)]), ('quiet', [])]:
-        frames = list(sequence(base, offsets))
+                           ('spread', [(0, 0), (1100, 500)]), ('quiet', []),
+                           ('exposure', [])]:
+        frames = list(sequence(base, offsets, exposure=scene == 'exposure'))
         before, after = baseline(), NativeMotion()
         for frame, pts in [(base, 0), *frames]:
-            assert before.update(frame, pts) == after.update(frame, pts)
+            expected = before.update(frame, pts)
+            assert expected == after.update(frame, pts)
+            if scene == 'exposure' and pts:
+                assert expected[1]['global_change']
             assert before.last_pts == after.last_pts == pts
             np.testing.assert_array_equal(before.background, after.background)
 
