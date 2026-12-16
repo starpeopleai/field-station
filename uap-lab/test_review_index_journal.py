@@ -3,6 +3,47 @@ from pathlib import Path
 from unittest.mock import patch
 from email_training import review_batch,current_review_index
 class JournalTests(unittest.TestCase):
+ def test_batch_corrections_keep_manifest_order_and_current_event_revision(self):
+  from email_review import annotation_revision,event_reviews
+  from email_training import store_review
+  with tempfile.TemporaryDirectory() as t:
+   data=Path(t);root=data/'email-reviews';event='a'*32;sample='b'*32;other='c'*32
+   legacy=dict(event_id=event,label='anomalous',reviewed_epoch=1,human_confirmed=True)
+   untouched=dict(legacy,event_id=other)
+   for row in (legacy,untouched):
+    target=root/'examples'/row['event_id'];target.mkdir(parents=True)
+    (target/'review.json').write_text(json.dumps(row))
+   manifest=root/'training-manifest.json'
+   manifest.write_text(json.dumps(dict(examples=[legacy,untouched])))
+   def save(key,stamp,label,**fields):
+    record=dict(legacy,sample_id=key,reviewed_epoch=stamp,label=label,source='test',
+                message_id=str(stamp),multiclass_ready=True,**fields)
+    return store_review(data,record,b'crop')
+   with review_batch(data):
+    self.assertEqual(event_reviews(data,event),[legacy])
+    save(event,2,'not_anomalous')
+    save(sample,3,'anomalous')
+    before=annotation_revision(data,event)
+    self.assertEqual(event_reviews(data,other),[untouched])
+    save(event,4,'anomalous')
+    self.assertNotEqual(annotation_revision(data,event),before)
+    save(sample,5,'not_anomalous',deleted=True)
+    save(event,1,'not_anomalous')  # Older message must reread the current record.
+    self.assertEqual(save(sample,5,'not_anomalous',deleted=True),'already_imported')
+    rows=current_review_index(data)
+    self.assertEqual([r['reviewed_epoch'] for r in rows],[1,5,4])
+    self.assertEqual(rows[0],untouched)
+    self.assertTrue(rows[1]['deleted'])
+    self.assertEqual(rows[2]['label'],'anomalous')
+    self.assertEqual(current_review_index(data,event),rows[1:])
+    self.assertCountEqual(event_reviews(data,event),rows[1:])
+    revision=annotation_revision(data,event)
+   self.assertIsNone(current_review_index(data))
+   published=json.loads(manifest.read_text())
+   self.assertEqual(published['classes'],['anomalous'])
+   self.assertEqual(published['examples'],[{k:v for k,v in r.items() if k!='pre_review_models'} for r in rows])
+   self.assertEqual(annotation_revision(data,event),revision)
+
  def test_interrupted_save_replays_only_pending_records(self):
   with tempfile.TemporaryDirectory() as t:
    data=Path(t);root=data/'email-reviews';pending=root/'pending-index';pending.mkdir(parents=True);(pending/'enabled').write_text('1')
