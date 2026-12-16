@@ -35,11 +35,18 @@ class NativeMotion:
         # The background is updated for every real frame, never a sampled preview.
         cv2.accumulateWeighted(gray,self.background,.04)
         h,w=gray.shape;boxes=[]
-        global_change=bool(np.count_nonzero(difference>15)>w*h*.2)
+        # Every difference above 15 is also in the motion mask. Only count
+        # those pixels separately when the mask could exceed the 20% gate.
+        changed=cv2.compare(difference,8,cv2.CMP_GE)
+        count=cv2.countNonZero(changed)
+        if count==0:
+            return [],dict(warming=False,global_change=False,candidate_count=0)
+        limit=w*h*.2
+        global_change=count>limit and bool(np.count_nonzero(difference>15)>limit)
         # Erosion distributes over intersection. If no changed pixels survive
         # the opening's erosion, neither detail scale can contribute a box.
         kernel=np.ones((2,2),np.uint8)
-        changed=cv2.erode(cv2.compare(difference,8,cv2.CMP_GE),kernel)
+        changed=cv2.erode(changed,kernel)
         if not cv2.hasNonZero(changed):
             return [],dict(warming=False,global_change=global_change,candidate_count=0)
         # Only surviving changes can contribute to the intersection. Include

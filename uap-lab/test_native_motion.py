@@ -39,6 +39,33 @@ class MotionTests(unittest.TestCase):
   for i in range(30):
    boxes,_=detector.update(np.full((360,640),80+i*3,np.uint8),i/60)
    self.assertEqual(boxes,[])
+ def test_subthreshold_frame_skips_erosion_but_advances_background_and_time(self):
+  detector=NativeMotion()
+  base=np.full((32,48),100,np.uint8)
+  detector.update(base,0)
+  frame=base+7
+  with patch.object(cv2,'erode',wraps=cv2.erode) as erode:
+   self.assertEqual(detector.update(frame,.06),([],dict(warming=False,global_change=False,candidate_count=0)))
+   erode.assert_not_called()
+  expected=base.astype(np.float32)
+  cv2.accumulateWeighted(frame,expected,.04)
+  np.testing.assert_array_equal(detector.background,expected)
+  self.assertEqual(detector.last_pts,.06)
+
+ def test_global_change_requires_more_than_one_fifth_above_15_before_erosion(self):
+  base=np.full((20,20),100,np.uint8)
+  # All changed pixels are isolated. Exactly 80 of 400 are above 15,
+  # and one more can cross either threshold without surviving erosion.
+  for extra in (7,8,15,16):
+   with self.subTest(extra=extra):
+    detector=NativeMotion()
+    detector.update(base,0)
+    frame=base.copy()
+    frame[1:16:2,1::2]=116
+    frame[17,1]+=extra
+    self.assertEqual(detector.update(frame,.02),
+                     ([],dict(warming=False,global_change=extra==16,candidate_count=0)))
+
  def test_isolated_changes_skip_blurs_but_keep_exposure_and_state(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)
