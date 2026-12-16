@@ -3,8 +3,10 @@ import hashlib
 import json
 import math
 import sqlite3
+from bisect import bisect_left, bisect_right
 from contextlib import closing
 from datetime import datetime, timezone
+from operator import itemgetter
 from pathlib import Path
 from spool_events import atomic
 
@@ -51,9 +53,14 @@ class SustainedMotion:
             self.finish()
         self.tracks = [t for t in self.tracks if pts-t['seen'] <= (QUIET_SECONDS if t['qualified'] else 2)]
         available = []
-        for obj in row['observations']:
+        for index, obj in enumerate(row['observations']):
             x,y,w,h = obj['box']
-            available.append((x+w/2,y+h/2,obj.get('suggested_label')=='anomalous'))
+            available.append((x+w/2, y+h/2, obj.get('suggested_label')=='anomalous', index))
+        # On busy frames, seek to each track's horizontal search window.
+        # Removing a match leaves the other centers in sorted order.
+        by_x = len(self.tracks) >= 8 and len(available) >= 32
+        if by_x:
+            available.sort()
         # Associate by position; reject large, unrelated jumps after a blink.
         for t in sorted(self.tracks,key=lambda t:not t['qualified']):
             if not available:
@@ -62,21 +69,28 @@ class SustainedMotion:
             px=t['x']+t['vx']*dt
             py=t['y']+t['vy']*dt
             limit = min(100, 12 + 45*dt)
-            best_distance = math.inf
-            match = None
-            # Horizontal distance alone can rule out a match. A strict
-            # improvement keeps the first remaining observation on ties.
-            for index, (x, y, _) in enumerate(available):
+            if by_x:
+                # Pad only the search window against rounding at the endpoints.
+                radius = math.nextafter(limit, math.inf)
+                start = bisect_left(available, (px - radius,))
+                end = bisect_right(available, (px + radius, math.inf))
+                candidates = enumerate(available[start:end], start)
+            else:
+                candidates = enumerate(available)
+            best = None
+            for pos, (x, y, _, index) in candidates:
                 dx = x - px
                 if abs(dx) > limit:
                     continue
                 distance = math.hypot(dx, y - py)
-                if distance <= limit and distance < best_distance:
-                    best_distance = distance
-                    match = index
-            if match is None:
+                # Original observation order breaks ties even after sorting.
+                if distance <= limit:
+                    candidate = distance, index, pos
+                    if best is None or candidate < best:
+                        best = candidate
+            if best is None:
                 continue
-            x,y,_=available.pop(match)
+            x, y, _, _ = available.pop(best[2])
             if dt>0:
                 weight=min(1,dt/.3)
                 t['vx']+=(max(-250,min(250,(x-t['x'])/dt))-t['vx'])*weight
@@ -96,7 +110,10 @@ class SustainedMotion:
                                 created=epoch,frame_epoch=epoch,onset_pts=first,start_pts=max(0,first-PRE_ROLL),
                                 model_id=model,first_sequence=t['sequence'],state='open')
             self.event.update(last_seen_pts=pts,end_pts=pts+QUIET_SECONDS)
-        for x,y,anomalous in available:
+        if by_x and len(self.tracks)<64:
+            # Only unmatched anomalies can seed tracks, in observation order.
+            available = sorted((p for p in available if p[2]), key=itemgetter(3))
+        for x,y,anomalous,_ in available:
             if anomalous and len(self.tracks)<64:
                 self.tracks.append(dict(first=pts,seen=pts,sequence=row['sequence'],x=x,y=y,
                                         anchor_x=x,anchor_y=y,vx=0.,vy=0.,qualified=False))
