@@ -4,6 +4,45 @@ from unittest.mock import patch
 from detection_library import listing
 
 class DetectionCountsTests(unittest.TestCase):
+ def test_clear_cutoff_and_star_counts_share_one_bookmark_read_per_page(self):
+  import detection_actions
+  with tempfile.TemporaryDirectory() as tmp:
+   data=Path(tmp)/'lab';data.mkdir()
+   keys=[f'{i:032x}' for i in range(3)]
+   rows=[dict(id=key,kind='detection',created=stamp,label='anomalous',human_reviewed=False)
+         for key,stamp in zip(keys,(10,10,11))]
+   outbox=data.parent/'notifications/outbox'
+   for key in keys:(outbox/key).mkdir(parents=True)
+   (data/'review-queue-cleared.json').write_text(json.dumps(dict(cutoff_epoch=10)))
+   bookmarks=data/'starred-objects.json'
+   bookmarks.write_text(json.dumps(dict(objects={detection_actions.canonical(keys[0]):{}})))
+   with patch.dict('os.environ',CAPTURE_STATION_ROOT=tmp,XDG_RUNTIME_DIR=''), \
+        patch('detection_library.refresh',return_value=((123,rows),False,None)), \
+        patch.object(detection_actions,'stars',wraps=detection_actions.stars) as stars, \
+        patch.object(detection_actions,'canonical',wraps=detection_actions.canonical) as canonical:
+    page=listing(data)
+    self.assertEqual([(r['id'],r['created'],r['starred']) for r in page['items']],
+                     [(keys[2],11,False),(keys[0],10,True)])
+    self.assertEqual(page['counts']['starred'],1)
+    stars.assert_called_once_with(data)
+    self.assertEqual(canonical.call_count,len(rows))
+    bookmarks.write_text(json.dumps(dict(objects={f'review:{keys[1]}:{keys[1]}':{}})))
+    self.assertEqual([r['id'] for r in listing(data,'starred')['items']],[keys[1]])
+    (outbox/keys[1]).rmdir()
+    self.assertEqual(listing(data)['counts']['starred'],0)
+    self.assertTrue(all('starred' not in row for row in rows))
+
+ def test_missing_reviewed_detection_is_removed_before_bookmark_validation(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   data=Path(tmp)/'lab';data.mkdir()
+   stale=dict(id='invalid',kind='detection',created=10,label='anomalous',human_reviewed=True)
+   with patch.dict('os.environ',CAPTURE_STATION_ROOT=tmp,XDG_RUNTIME_DIR=''), \
+        patch('detection_library.refresh',return_value=((123,[stale]),False,None)):
+    self.assertEqual(listing(data)['items'],[])
+    # Unreviewed suggestions still require a valid ID for the cutoff check.
+    stale['human_reviewed']=False
+    with self.assertRaisesRegex(ValueError,'Invalid object'):listing(data)
+
  def test_overlapping_views_count_all_visible_rows_before_pagination(self):
   with tempfile.TemporaryDirectory() as tmp:
    data=Path(tmp)/'lab';data.mkdir()
