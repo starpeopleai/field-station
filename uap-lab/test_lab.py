@@ -4,6 +4,46 @@ os.environ['UAP_LAB_DATA']=tempfile.mkdtemp(prefix='uap-lab-test-')
 os.environ['UAP_LAB_RESERVE_BYTES']='0'
 import lab
 import cv2,numpy as np
+
+class MetadataReadTests(unittest.TestCase):
+    def test_frame_map_skips_normalization_and_rereads_replacements(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                lab, '_normalize_labels', side_effect=AssertionError('Frame map rebuilt')):
+            path = Path(tmp)/'recognition-frame-map.json'
+            frames = [dict(sequence=i, pts_seconds=5+i*1001/60000, time=t)
+                      for i, t in enumerate((0., .017, .017, .05))]
+            expected = dict(source_sha256='a'*64, generation='run-a', frames=frames)
+            lab.save(path, expected)
+            result = lab.read(path)
+            self.assertEqual(result, expected)
+            result['frames'].clear()
+            self.assertEqual(lab.read(path), expected)
+            replacement = dict(expected, source_sha256='b'*64, frames=frames[1:])
+            lab.save(path, replacement)
+            self.assertEqual(lab.read(path), replacement)
+
+    def test_literal_and_escaped_labels_keep_originals_and_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'annotations.json'
+            for key in ('label', r'la\u0062el', r'\u006c\u0061\u0062\u0065\u006c'):
+                with self.subTest(key=key):
+                    path.write_text(r'{"rows":[{"KEY":"bird"},{"KEY":"mountain","original_label":"prior"},'
+                                    r'{"KEY":"anomalous","suggested_label":"bird"}]}'.replace('KEY',key))
+                    self.assertEqual(lab.read(path), {'rows': [
+                        dict(label='not_anomalous', original_label='bird'),
+                        dict(label='landscape', original_label='prior'),
+                        dict(label='anomalous', suggested_label='bird')]})
+
+    def test_missing_and_incomplete_documents_return_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'metadata.json'
+            default = object()
+            self.assertIs(lab.read(path, default), default)
+            for raw in ('{"frames":[', '{"label":"bird"'):
+                path.write_text(raw)
+                self.assertIs(lab.read(path, default), default)
+
 class PipelineTest(unittest.TestCase):
     def test_native_pipeline_and_boundary_exports(self):
         vid='1'*32;folder=lab.video_path(vid);folder.mkdir();images=folder/'input';images.mkdir()
