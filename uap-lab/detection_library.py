@@ -161,6 +161,33 @@ def shared_page(data,view,before,limit,**filters):
    with _PAGE_LOCK:del _PAGES_IN_FLIGHT[key]
  return deepcopy(result.result())
 
+def _visible_rows(data,rows,retired_samples,retired_events,cleared_before):
+ """Use the same bookmark snapshot for queue visibility and displayed stars."""
+ from detection_actions import stars,canonical
+ omitted=read(data/'omitted-objects.json',{}).get('objects',{})
+ bookmarks=stars(data)
+ present=None
+ visible=[]
+ for row in rows:
+  key=row['id']
+  if key in omitted or not retirement_visible(row,retired_samples,retired_events):continue
+  # Only unreviewed rows need a bookmark check before the cutoff.
+  # Defer validation of reviewed IDs until stale detections are gone.
+  reviewed=row['human_reviewed']
+  if not reviewed:
+   starred=canonical(key) in bookmarks
+   if not (starred or row.get('created',0)>cleared_before):continue
+  # Check the outbox only if a suggestion survives the cutoff. Reviews
+  # remain backed by their separately preserved training crops.
+  if row['kind']=='detection':
+   if present is None:
+    try:present=set(os.listdir(data.parent/'notifications/outbox'))
+    except FileNotFoundError:present=set()
+   if key not in present:continue
+  if reviewed:starred=canonical(key) in bookmarks
+  visible.append(dict(row,starred=starred))
+ return visible
+
 def _select_view(rows,view):
  """Count overlapping views and select rows in their existing order."""
  counts=dict.fromkeys(VIEWS,0)
@@ -206,20 +233,7 @@ def listing(data,view='all',before='',limit=100,wait=False,classification=None,r
  from satellite_evidence import apply as apply_satellite_evidence
  apply_satellite_evidence(data,merged)
  rows=current_reviews(list(merged.values()),records)
- omitted=read(data/'omitted-objects.json',{}).get('objects',{})
- rows=[row for row in rows if row['id'] not in omitted]
- from detection_actions import stars,canonical
- bookmarks=stars(data)
- rows=[row for row in rows if retirement_visible(row,retired_samples,retired_events) and (row['human_reviewed'] or canonical(row['id']) in bookmarks or row.get('created',0)>cleared_before)]
- # Cached suggestions must not outlive their source directory. Human reviews
- # remain backed by their separately preserved training crops.
- if any(row['kind']=='detection' for row in rows):
-  try:present=set(os.listdir(Path(data).parent/'notifications/outbox'))
-  except FileNotFoundError:present=set()
-  rows=[row for row in rows if row['kind']!='detection' or row['id'] in present]
- from detection_actions import stars,canonical
- bookmarks=stars(data)
- rows=[dict(row,starred=canonical(row['id']) in bookmarks) for row in rows]
+ rows=_visible_rows(data,rows,retired_samples,retired_events,cleared_before)
  if export:return [dict(row) for row in rows if row['kind'] in ('detection','review')]
  if start is not None or end is not None:rows=filter_objects(data,rows,records,start,end)
  filtered,counts=_select_view(rows,view)
