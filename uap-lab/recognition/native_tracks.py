@@ -149,11 +149,22 @@ class NativeTracks:
                         for row,col,cost in zip(i[ok].tolist(),j[ok].tolist(),(dist[ok]/gate[ok]).tolist()):
                             idx=first+row;key=keys[col]
                             by_box.setdefault(idx,[]).append((cost,key));by_track.setdefault(key,[]).append((cost,idx))
-        assigned={};ambiguous=set()
+        assigned={};ambiguous=set();ranked_tracks=set()
         for i,options in by_box.items():
-            options.sort();cost,key=options[0];reverse=sorted(by_track[key])
+            options.sort();cost,key=options[0]
             # Ambiguous crossings create reviewable splits rather than false identity certainty.
-            if (len(options)>1 and options[1][0]-cost<.15) or (len(reverse)>1 and reverse[1][0]-reverse[0][0]<.15):ambiguous.add(i);continue
+            if len(options)>1 and options[1][0]-cost<.15:
+                ambiguous.add(i)
+                continue
+            # All tiles are complete. Boxes competing for a track share its ranking.
+            reverse=by_track[key]
+            if len(reverse)>1:
+                if key not in ranked_tracks:
+                    reverse.sort()
+                    ranked_tracks.add(key)
+                if reverse[1][0]-reverse[0][0]<.15:
+                    ambiguous.add(i)
+                    continue
             if reverse[0][1]==i:assigned[i]=key
         if best is not None:
             assigned,ambiguous=best.finish(.15)
