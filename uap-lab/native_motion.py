@@ -2,6 +2,25 @@
 import cv2
 import numpy as np
 
+
+def _component_stats(mask, region, changed):
+    # A single foreground component has no ordering ambiguity. Limit the
+    # extra labeling pass on multi-component frames to 1/16 of the image.
+    if mask.size * 16 <= changed.size:
+        count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        if count == 2:
+            stats[1, 0] += region[1].start
+            stats[1, 1] += region[0].start
+            return stats[1:]
+
+    # Preserve OpenCV's full-frame label order for tracking. The change
+    # buffer is already zero everywhere outside the padded rectangle.
+    if mask.shape != changed.shape:
+        changed[region] = mask
+        mask = changed
+    return cv2.connectedComponentsWithStats(mask, 8)[2][1:]
+
+
 class NativeMotion:
     def __init__(self):
         self.background=None;self.last_pts=None
@@ -36,16 +55,16 @@ class NativeMotion:
         soft_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(15,15),3))
         detail=cv2.max(fine_detail,soft_detail)
         edges=cv2.erode(cv2.compare(detail,5,cv2.CMP_GE),kernel)
-        # Keep the full mask for dilation and component ordering.
-        mask=changed
-        cv2.bitwise_and(mask[region],edges,dst=mask[region])
+        # Both dilations together expand foreground by at most two pixels,
+        # well inside the blur padding except at the actual frame edges.
+        mask=changed[region]
+        cv2.bitwise_and(mask,edges,dst=mask)
         # Dilation cannot create foreground in an empty mask. A uniform
         # exposure change can still trigger capture without any boxes.
         if cv2.hasNonZero(mask):
             mask=cv2.dilate(mask,kernel)
             mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
-            _,_,stats,_=cv2.connectedComponentsWithStats(mask,8)
-            for x,y,bw,bh,area in stats[1:]:
+            for x,y,bw,bh,area in _component_stats(mask,region,changed):
                 if area<6 or min(bw,bh)<3:continue
                 # Size alone cannot distinguish a cloud from a nearby bird. Keep
                 # coherent large silhouettes for classification, just like small ones.

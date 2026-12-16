@@ -99,6 +99,38 @@ class MotionTests(unittest.TestCase):
    self.assertEqual(local.last_pts,pts)
    np.testing.assert_array_equal(local.background,full.background)
 
+ def test_single_component_uses_local_mask_and_native_coordinates(self):
+  base=np.full((481,641),100,np.uint8)
+  for y,x in [(0,0),(0,630),(473,0),(473,630),(220,305)]:
+   with self.subTest(y=y,x=x):
+    frame=base.copy()
+    frame[y:y+8,x:x+11]=33
+    detector=NativeMotion()
+    detector.update(base,0)
+    with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+     boxes,status=detector.update(frame,.02)
+     label.assert_called_once()
+     self.assertLess(label.call_args.args[0].size,base.size)
+    self.assertEqual(boxes,[[x,y,min(13,641-x),min(10,481-y)]])
+    self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=1))
+
+ def test_multiple_components_keep_full_frame_order(self):
+  base=np.full((481,641),100,np.uint8)
+  # A crop can change the row parity and reverse OpenCV's label order
+  # when the right-hand object starts one scan line above the left.
+  for y,x in [(220,335),(221,335),(10,600)]:
+   with self.subTest(y=y,x=x):
+    frame=base.copy()
+    frame[y:y+8,x:x+11]=33
+    other_y=y+1 if x==335 else 400
+    frame[other_y:other_y+8,305:316]=33
+    local,full=NativeMotion(),NativeMotion()
+    for detector in (local,full):detector.update(base,0)
+    with patch.object(cv2,'boundingRect',return_value=(0,0,641,481)):
+     expected=full.update(frame,.02)
+    self.assertEqual(len(expected[0]),2)
+    self.assertEqual(local.update(frame,.02),expected)
+
  def test_empty_mask_keeps_exposure_trigger_and_advances_background(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)
