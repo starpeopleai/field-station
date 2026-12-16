@@ -21,25 +21,37 @@ def bounds(start,end):
 def includes(stamp,start,end):
     return isinstance(stamp,(int,float)) and (start is None or stamp>=start) and (end is None or stamp<end+1)
 
+def _scan_threshold(db):
+    # Sample up to 16 windows across the history since missing times can cluster.
+    # COUNT(captured) over the entire table would itself require a full scan.
+    last=db.execute('SELECT max(rowid) FROM events').fetchone()[0] or 0
+    width=32
+    stride=max(width,math.ceil(last/16))
+    timed=sum(db.execute('SELECT count(captured) FROM events WHERE rowid BETWEEN ? AND ?',
+                         (start,start+width-1)).fetchone()[0]
+              for start in range(1,last+1,stride))
+    # Scan at 1/8 of estimated timed rows. Even a NULL-only scan has a cost,
+    # so keep indexed lookups for very small requests.
+    return max(last/64,timed*stride/width/8)
+
 def _capture_times(path,rows,reviews):
     query='SELECT id,captured,pts FROM events WHERE captured IS NOT NULL'
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        db.execute('BEGIN')  # Keep a single read snapshot across sampling and lookup batches.
         needed=set()
-        total=None
+        threshold=None
         for row in rows:
             event=row.get('video_id') or row['id']
             # Reviewed frames may need a PTS offset even with a detection time.
             if row.get('detected_epoch') and (event,row.get('sample_id') or event) not in reviews:
                 continue
-            if total is None:
-                total=db.execute('SELECT count(*) FROM events').fetchone()[0]
+            if threshold is None:
+                threshold=_scan_threshold(db)
             needed.add(event)
-            # Prefer a sequential scan once at least 1/8 of history is needed.
-            if len(needed)*8 >= total:
+            if len(needed) >= threshold:
                 needed.clear()
                 return {key:(epoch,pts) for key,epoch,pts in db.execute(query)}
 
-        db.execute('BEGIN')  # Keep a single read snapshot across lookup batches.
         times={}
         for batch in batched(needed,500):
             placeholders=','.join('?'*len(batch))
@@ -60,12 +72,14 @@ def filter_objects(data,rows,records,start,end):
         event=row.get('video_id') or row['id']
         epoch,pts=times.get(event,(None,None))
         sample=row.get('sample_id') or event
-        r=reviews.get((event,sample),{})
+        r=reviews.get((event,sample))
         stamp=row.get('detected_epoch') or epoch
-        if stamp is not None and pts is not None and isinstance(r.get('pts_seconds'),(int,float)):
+        if stamp is None:
+            if r is not None:
+                stamp=r.get('captured_epoch') or (r.get('pre_review_models') or {}).get('captured_epoch')
+            stamp=stamp or row.get('captured_epoch')
+        elif r is not None and pts is not None and isinstance(r.get('pts_seconds'),(int,float)):
             stamp+=r['pts_seconds']-pts
-        elif stamp is None:
-            stamp=r.get('captured_epoch') or (r.get('pre_review_models') or {}).get('captured_epoch') or row.get('captured_epoch')
         if includes(stamp,start,end):
             result.append(dict(row,captured_epoch=stamp))
     return result
