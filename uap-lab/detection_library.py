@@ -221,8 +221,8 @@ def listing(data,view='all',before='',limit=100,wait=False,classification=None,r
  from archive_links import attach
  page=attach(data,[dict(r) for r in filtered[:limit]]);cursor=None
  if len(filtered)>limit:cursor=pin_cursor(page[-1])
- from manual_recordings import listing as manual_listing
- source_counts={'manual_recordings':manual_listing(data,Path(os.environ.get("CAPTURE_STATION_ROOT",str(Path(__file__).resolve().parent.parent/"capture-station"))),limit=1)['total']}
+ from manual_recordings import count as manual_count
+ source_counts={'manual_recordings':manual_count(data,Path(os.environ.get("CAPTURE_STATION_ROOT",str(Path(__file__).resolve().parent.parent/"capture-station"))))}
  if cached is not None and cached[0]!=0:
   source_counts['detections']=counts['all']
   if start is None and end is None:_SOURCE_COUNTS[str(Path(data))]=(time.monotonic(),dict(source_counts))
