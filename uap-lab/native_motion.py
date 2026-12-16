@@ -3,6 +3,45 @@ import cv2
 import numpy as np
 
 
+# A second pair of blurs adds overhead. Require a substantial pixel saving.
+_MIN_SPLIT_SAVINGS = 128 * 1024
+
+
+def _padded_region(changed, left=0, top=0):
+    # Include the 15x15 blur radius plus one pixel for the 2x2 edge erosion.
+    x, y, w, h = cv2.boundingRect(changed)
+    x += left
+    y += top
+    pad = 7 + 1
+    return np.s_[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
+
+
+def _detail_regions(changed, region):
+    # Try one split along the longer axis on large, widely spread changes.
+    # Each half contains an extremum of the original bounding rectangle.
+    mask = changed[region]
+    if mask.size < _MIN_SPLIT_SAVINGS:
+        return (region,)
+    height, width = mask.shape
+    top, left = region[0].start, region[1].start
+    if width >= height:
+        mid = width // 2
+        first = _padded_region(mask[:, :mid], left, top)
+        second = _padded_region(mask[:, mid:], left+mid, top)
+        axis = 1
+    else:
+        mid = height // 2
+        first = _padded_region(mask[:mid], left, top)
+        second = _padded_region(mask[mid:], left, top+mid)
+        axis = 0
+    # Never apply a crop's artificial border to changes in the other half.
+    if first[axis].stop > second[axis].start:
+        return (region,)
+    if mask.size - changed[first].size - changed[second].size < _MIN_SPLIT_SAVINGS:
+        return (region,)
+    return first, second
+
+
 def _component_stats(mask, region, changed):
     # A single foreground component has no ordering ambiguity. Limit the
     # extra labeling pass on multi-component frames to 1/16 of the image.
@@ -49,23 +88,21 @@ class NativeMotion:
         changed=cv2.erode(changed,kernel)
         if not cv2.hasNonZero(changed):
             return [],dict(warming=False,global_change=global_change,candidate_count=0)
-        # Only surviving changes can contribute to the intersection. Include
-        # the 15x15 blur radius plus one pixel for the 2x2 edge erosion.
-        x,y,bw,bh=cv2.boundingRect(changed)
-        pad=7+1
-        region=np.s_[max(0,y-pad):y+bh+pad,max(0,x-pad):x+bw+pad]
-        local=gray[region]
+        region=_padded_region(changed)
         # Fine edges alone disappear with modest motion blur. A second local
         # contrast scale preserves compact soft silhouettes without treating
         # broad cloud gradients or exposure changes as objects.
-        fine_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(5,5),1))
-        soft_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(15,15),3))
-        detail=cv2.max(fine_detail,soft_detail)
-        edges=cv2.erode(cv2.compare(detail,5,cv2.CMP_GE),kernel)
+        for part in _detail_regions(changed,region):
+            local=gray[part]
+            fine_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(5,5),1))
+            soft_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(15,15),3))
+            detail=cv2.max(fine_detail,soft_detail)
+            edges=cv2.erode(cv2.compare(detail,5,cv2.CMP_GE),kernel)
+            pixels=changed[part]
+            cv2.bitwise_and(pixels,edges,dst=pixels)
         # Both dilations together expand foreground by at most two pixels,
         # well inside the blur padding except at the actual frame edges.
         mask=changed[region]
-        cv2.bitwise_and(mask,edges,dst=mask)
         # Dilation cannot create foreground in an empty mask. A uniform
         # exposure change can still trigger capture without any boxes.
         if cv2.hasNonZero(mask):

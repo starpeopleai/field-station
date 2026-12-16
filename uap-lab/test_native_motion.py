@@ -158,6 +158,44 @@ class MotionTests(unittest.TestCase):
     self.assertEqual(len(expected[0]),2)
     self.assertEqual(local.update(frame,.02),expected)
 
+ def test_distant_targets_skip_blurring_empty_space_in_both_orientations(self):
+  # The first box needs the stripe eight pixels from the surviving change.
+  # The last box is clipped by the frame boundary.
+  frame=np.full((541,961),100,np.uint8)
+  frame[:,93]=255
+  frame[100:102,100:102]=[96,94]
+  base=frame.copy()
+  base[100:102,100:102]+=8
+  frame[182:187,201:206]=230
+  frame[-8:,-11:]=33
+  expected=[[100,100,4,4],[201,182,7,7],[950,533,11,8]]
+  for transpose in (False,True):
+   with self.subTest(transpose=transpose):
+    if transpose:
+     base,frame=base.T.copy(),frame.T.copy()
+     expected=[[y,x,h,w] for x,y,w,h in expected]
+    detector=NativeMotion()
+    detector.update(base,0)
+    with patch.object(cv2,'GaussianBlur',wraps=cv2.GaussianBlur) as blur:
+     boxes,status=detector.update(frame,.06)
+    self.assertEqual(boxes,expected)
+    self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=3))
+    self.assertLess(sum(call.args[0].size for call in blur.call_args_list),base.size)
+
+ def test_object_crossing_split_keeps_one_box(self):
+  base=np.full((541,961),100,np.uint8)
+  frame=base.copy()
+  frame[:8,:11]=33
+  frame[270:280,472:488]=33
+  frame[-8:,-11:]=33
+  detector=NativeMotion()
+  detector.update(base,0)
+  with patch.object(cv2,'GaussianBlur',wraps=cv2.GaussianBlur) as blur:
+   boxes,status=detector.update(frame,.06)
+   self.assertEqual(blur.call_count,2)
+  self.assertEqual(boxes,[[0,0,13,10],[472,270,18,12],[950,533,11,8]])
+  self.assertEqual(status['candidate_count'],3)
+
  def test_empty_mask_keeps_exposure_trigger_and_advances_background(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)
