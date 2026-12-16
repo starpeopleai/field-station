@@ -67,8 +67,22 @@ class PipelineTest(unittest.TestCase):
         for path in (out/event['full_size'],out/event['crops'][0]['file']):
             info=json.loads(lab.run_command([lab.FFPROBE,'-v','error','-count_frames','-show_streams','-of','json',str(path)]));self.assertEqual(int(info['streams'][0]['nb_read_frames']),5)
         times=lab.read(out/'timestamps.json')['times'];self.assertAlmostEqual(times[1]-times[0],1/7,places=5)
-        # Tree is a selectable, trainable label and model versions are immutable.
-        lab.annotate(vid,2/7,dict(x=30/128,y=30/96,w=16/128,h=16/96),'tree');new=lab.train();self.assertIn('tree',new['classes']);self.assertNotEqual(model['id'],new['id']);self.assertEqual(len(model['examples']),1)
+        # Frame zero is a true negative. A retired label must leave no annotation.
+        bounds = dict(x=30/128, y=30/96, w=16/128, h=16/96)
+        annotations = folder/'annotations.json'
+        before = annotations.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'Unknown label'):
+            lab.annotate(vid, 0, bounds, 'tree')
+        self.assertEqual(annotations.read_bytes(), before)
+
+        original = lab.DATA/'models'/model['id']/'model.json'
+        snapshot = original.read_bytes()
+        lab.annotate(vid, 0, bounds, 'not_anomalous')
+        new = lab.train()
+        self.assertEqual(new['classes'], ['anomalous', 'not_anomalous'])
+        self.assertNotEqual(model['id'], new['id'])
+        self.assertEqual(len(model['examples']), 1)
+        self.assertEqual(original.read_bytes(), snapshot)
     def test_validation_and_boundaries(self):
         self.assertEqual(lab.groups([0,1,4,5,8]),[[0,1],[4,5],[8]])
         for value in ('../secret','x'*32,''):
