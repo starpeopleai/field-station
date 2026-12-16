@@ -146,6 +146,12 @@ class PreviewStorageIsolationTests(unittest.TestCase):
 
 class CameraCadenceTests(unittest.TestCase):
  def test_slow_analysis_never_replaces_fresh_camera_frames(self):
+  self.check_camera_replacement(same_time=False)
+
+ def test_atomic_replacement_with_same_timestamp_advances_camera(self):
+  self.check_camera_replacement(same_time=True)
+
+ def check_camera_replacement(self,same_time):
   from unittest.mock import patch
   with tempfile.TemporaryDirectory() as tmp,patch.object(lab,'DATA',Path(tmp)):
    path=Path(tmp)/'preview.jpg';cv2.imwrite(str(path),np.zeros((72,128,3),np.uint8))
@@ -158,7 +164,14 @@ class CameraCadenceTests(unittest.TestCase):
      time.sleep(.005)
     self.assertEqual(monitor.image,path.read_bytes())
     self.assertEqual(monitor.state['preview_mode'],'camera')
-    previous=monitor.state['frame_epoch'];temp=path.with_suffix('.tmp.jpg');cv2.imwrite(str(temp),np.full((72,128,3),200,np.uint8));temp.replace(path)
+    previous=monitor.state['frame_epoch']
+    temp=path.with_suffix('.tmp.jpg')
+    cv2.imwrite(str(temp),np.full((72,128,3),200,np.uint8))
+    if same_time:
+     stamp=path.stat().st_mtime_ns
+     os.utime(temp,ns=(stamp,stamp))
+     self.assertEqual(temp.stat().st_mtime,previous)
+    temp.replace(path)
     deadline=time.monotonic()+.2
     while monitor.state['frame_epoch']==previous and time.monotonic()<deadline:time.sleep(.002)
     self.assertNotEqual(monitor.state['frame_epoch'],previous)

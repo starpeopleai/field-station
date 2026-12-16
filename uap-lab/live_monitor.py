@@ -1,5 +1,6 @@
 """Saved-model live tagging, confirmed station events, and native postprocessing."""
 import http.client,json,os,threading,time,urllib.request,urllib.error
+import math
 import cv2
 import numpy as np
 import lab
@@ -84,13 +85,18 @@ class LiveMonitor:
     def preview_work(self):
         """Fresh preview runs independently of model inference."""
         path=self.preview_path
+        last_frame=None
+        last_epoch=last_stamp=None
         while not self.stop_event.is_set():
             try:
                 # Camera cadence must not depend on the slower analysis publisher.
                 with path.open('rb') as stream:
-                    stamp=os.fstat(stream.fileno()).st_mtime
+                    info=os.fstat(stream.fileno())
+                    stamp=info.st_mtime
+                    # Atomic JPEG replacements can share a modification time.
+                    frame=(info.st_dev,info.st_ino,info.st_mtime_ns)
                     if time.time()-stamp>3:raise ValueError('Camera preview is not fresh')
-                    raw=stream.read() if stamp!=getattr(self,'preview_stamp',None) else None
+                    raw=stream.read() if frame!=last_frame else None
                 if raw is None:self.stop_event.wait(1/120);continue
                 from PIL import Image
                 import io
@@ -103,13 +109,20 @@ class LiveMonitor:
                     ok,jpeg=cv2.imencode('.jpg',image,[cv2.IMWRITE_JPEG_QUALITY,80])
                     if not ok:raise ValueError('Camera preview encoding failed')
                     raw_jpeg=jpeg.tobytes()
-                self.preview_stamp=stamp
+                # Clients use frame_epoch as the conditional GET cursor. Break
+                # timestamp ties by one float step, keeping freshness on real mtime.
+                epoch=stamp
+                if last_frame and (stamp==last_epoch or stamp==last_stamp):
+                    epoch=math.nextafter(last_epoch,math.inf)
                 analyzed=getattr(self,'analysis_preview',None)
                 tags=analyzed[0]['tags'] if analyzed and abs(stamp-analyzed[0]['source_received_epoch'])<.5 else []
                 self.state.update(preview_mode='camera',display_tags=tags,display_epoch=analyzed[0]['source_received_epoch'] if tags else None)
                 if time.monotonic()-self.signal_checked>=1:
                     self.state['camera_no_signal']=self.no_signal_detector.matches(raw_jpeg);self.signal_checked=time.monotonic()
-                with self.lock:self.image=raw_jpeg;self.state.update(frame_epoch=stamp,preview_error=None,width=w,height=h,motion_objects=[])
+                with self.lock:
+                    self.image=raw_jpeg
+                    self.state.update(frame_epoch=epoch,preview_error=None,width=w,height=h,motion_objects=[])
+                last_frame,last_stamp,last_epoch=frame,stamp,epoch
             except Exception as exc:
                 with self.lock:self.state.update(preview_error=str(exc),motion_objects=[])
             self.stop_event.wait(1/120)
