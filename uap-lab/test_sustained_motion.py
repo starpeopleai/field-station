@@ -37,6 +37,41 @@ class SustainedRecordingTests(unittest.TestCase):
         tracks=self.associations(2,[(210,180),(601,100)],'not_anomalous')
         self.assertEqual(tracks,[(210,180,2),(500,100,0)])
 
+    def test_dense_frame_preserves_ties_priority_radius_and_seed_order(self):
+        centers = [(110,100),(100,100),(300,100),(500,100),(700,100),(4,100),(900,100),(1100,100)]
+        self.associations(0, centers, 'anomalous')
+        # Qualified track 1 gets first choice between two equidistant points.
+        self.recorder.tracks[1]['qualified'] = True
+        # Predicted x + 57 rounds below 30, but 30 - predicted x is exactly 57.
+        self.recorder.tracks[5]['vx'] = -31.000000000000004
+        points = [(105,100),(95,100),(243,100),(557,100),(701,157),(30,100)]
+        extra = [(1800-i*10,500) for i in range(64)]
+        tracks = self.associations(1, points+extra, 'anomalous')
+        self.assertEqual(tracks[:8], [(95,100,1),(105,100,1),(243,100,1),(557,100,1),
+                                      (700,100,0),(30,100,1),(900,100,0),(1100,100,0)])
+        self.assertEqual(tracks[8:], [(701,157,1)]+[(x,y,1) for x,y in extra[:55]])
+
+    def test_dense_matches_survive_checkpoint_and_replay(self):
+        def positions(t):
+            return [(1500-i*150+10*(t-20),100) for i in range(8)]
+
+        noise = [(30*i+10,800) for i in range(32)]
+        self.associations(20, positions(20), 'anomalous')
+        for t in (21,22):
+            self.associations(t, noise+positions(t), 'not_anomalous')
+        checkpoint = self.recorder.tracks
+        self.recorder = SustainedMotion(self.root)
+        self.associations(22, noise, 'unknown')
+        self.assertEqual(self.recorder.tracks, checkpoint)
+        tracks = self.associations(23, noise+positions(23), 'unknown')
+        self.assertEqual(tracks, [(x,y,23) for x,y in positions(23)])
+        self.frame(33)
+        path, = (self.root/'run-1/events').glob('*.json')
+        event = json.loads(path.read_text())
+        self.assertEqual((event['first_sequence'], event['frame_epoch'], event['onset_pts'],
+                          event['start_pts'], event['last_seen_pts'], event['end_pts']),
+                         (200,1020,20,10,23,33))
+
     def test_continuous_pass_survives_restart_and_blink(self):
         for t in range(20,150):
             if t==68:self.recorder=SustainedMotion(self.root)
