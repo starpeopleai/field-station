@@ -158,6 +158,27 @@ class MotionTests(unittest.TestCase):
     self.assertEqual(len(expected[0]),2)
     self.assertEqual(local.update(frame,.02),expected)
 
+ def test_nearby_components_use_one_local_label_pass_in_native_order(self):
+  base=np.full((481,641),100,np.uint8)
+  # Vary both crop origins by one pixel. The two leading objects start
+  # on consecutive rows, so their label order depends on row alignment.
+  for y in (120,121):
+   for x in (200,201):
+    with self.subTest(y=y,x=x):
+     frame=base.copy()
+     frame[y:y+8,x+40:x+48]=30
+     frame[y+1:y+9,x:x+8]=30
+     frame[y+24:y+32,x+16:x+24]=30
+     local,full=NativeMotion(),NativeMotion()
+     for detector in (local,full):detector.update(base,0)
+     with patch.object(cv2,'boundingRect',return_value=(0,0,641,481)):
+      expected=full.update(frame,.02)
+     self.assertEqual(len(expected[0]),3)
+     with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+      self.assertEqual(local.update(frame,.02),expected)
+      label.assert_called_once()
+      self.assertLess(label.call_args.args[0].size,base.size//16)
+
  def test_distant_targets_skip_blurring_empty_space_in_both_orientations(self):
   # The first box needs the stripe eight pixels from the surviving change.
   # The last box is clipped by the frame boundary.

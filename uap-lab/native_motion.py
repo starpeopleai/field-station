@@ -42,24 +42,6 @@ def _detail_regions(changed, region):
     return first, second
 
 
-def _component_stats(mask, region, changed):
-    # A single foreground component has no ordering ambiguity. Limit the
-    # extra labeling pass on multi-component frames to 1/16 of the image.
-    if mask.size * 16 <= changed.size:
-        count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-        if count == 2:
-            stats[1, 0] += region[1].start
-            stats[1, 1] += region[0].start
-            return stats[1:]
-
-    # Preserve OpenCV's full-frame label order for tracking. The change
-    # buffer is already zero everywhere outside the padded rectangle.
-    if mask.shape != changed.shape:
-        changed[region] = mask
-        mask = changed
-    return cv2.connectedComponentsWithStats(mask, 8)[2][1:]
-
-
 class NativeMotion:
     def __init__(self):
         self.background=None;self.last_pts=None
@@ -102,15 +84,20 @@ class NativeMotion:
             cv2.bitwise_and(pixels,edges,dst=pixels)
         # Both dilations together expand foreground by at most two pixels,
         # well inside the blur padding except at the actual frame edges.
-        mask=changed[region]
+        # OpenCV labels 8-connected components in 2x2 blocks. Round the
+        # origin out to the native block grid so nearby objects retain
+        # full-frame label order. Any extra row or column is already zero.
+        rows,cols=region
+        top,left=rows.start & ~1,cols.start & ~1
+        mask=changed[top:rows.stop,left:cols.stop]
         # Dilation cannot create foreground in an empty mask. A uniform
         # exposure change can still trigger capture without any boxes.
         if cv2.hasNonZero(mask):
             mask=cv2.dilate(mask,kernel)
             mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
-            for x,y,bw,bh,area in _component_stats(mask,region,changed):
+            for x,y,bw,bh,area in cv2.connectedComponentsWithStats(mask,8)[2][1:]:
                 if area<6 or min(bw,bh)<3:continue
                 # Size alone cannot distinguish a cloud from a nearby bird. Keep
                 # coherent large silhouettes for classification, just like small ones.
-                boxes.append([int(x),int(y),int(bw),int(bh)])
+                boxes.append([int(x)+left,int(y)+top,int(bw),int(bh)])
         return boxes,dict(warming=False,global_change=global_change,candidate_count=len(boxes))
