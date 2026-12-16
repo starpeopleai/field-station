@@ -8,12 +8,10 @@ def read(path,default):
  try:return json.loads(path.read_text())
  except (OSError,ValueError):return default
 
-def listing(data,station,before='',limit=100,captured_from=None,captured_to=None):
- data,station=Path(data),Path(station)
- limit=max(1,min(100,int(limit)))
+def _manual_sessions(data,sessions):
  # The durable manual-session index is independent of the detection backlog.
  records=read(data/'live/manual-sessions.json',[])
- sessions=station/'sessions';rows=[];seen=set()
+ seen=set()
  for record in reversed(records):
   sid=record.get('session_id','')
   if not SID.fullmatch(sid) or sid in seen:continue
@@ -22,6 +20,18 @@ def listing(data,station,before='',limit=100,captured_from=None,captured_to=None
   m=read(folder/'manifest.json',{})
   if not m:continue
   if m.get('capture_origin')!='manual' and 'manual' not in m.get('title','').lower():continue
+  yield record,folder,m
+
+def count(data,station):
+ """Count current sessions without loading playback, approval or archive details."""
+ return sum(1 for _ in _manual_sessions(Path(data),Path(station)/'sessions'))
+
+def listing(data,station,before='',limit=100,captured_from=None,captured_to=None):
+ data=Path(data);sessions=Path(station)/'sessions'
+ limit=max(1,min(100,int(limit)))
+ rows=[]
+ for record,folder,m in _manual_sessions(data,sessions):
+  sid=record['session_id']
   approval=read(folder/'manual-archive-approval.json',{})
   reviewed=approval.get('human_confirmed') is True and approval.get('session_id')==sid
   label=approval.get('classification') if reviewed else None
