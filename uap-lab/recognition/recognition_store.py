@@ -13,6 +13,18 @@ def encode(value):
 
 def snapshot(value):
  return orjson.loads(orjson.dumps(value)) if orjson is not None else json.loads(encode(value))
+
+def _generation_ends(db):
+ """Seek the composite primary key for each generation's last sequence."""
+ ranges=[]
+ row=db.execute('SELECT generation FROM frames ORDER BY generation LIMIT 1').fetchone()
+ while row:
+  generation=row[0]
+  last=db.execute('SELECT max(sequence) FROM frames WHERE generation=?',(generation,)).fetchone()[0]
+  ranges.append((generation,last))
+  row=db.execute('SELECT generation FROM frames WHERE generation>? ORDER BY generation LIMIT 1',(generation,)).fetchone()
+ return ranges
+
 class RecognitionStore:
  def __init__(self,path):
   self.path=Path(path);self.partition_bytes=1024**3
@@ -23,12 +35,7 @@ class RecognitionStore:
   # Finish an interrupted publish-before-delete rollover idempotently.
   for p in sorted((self.path.parent/'partitions').glob('*.sqlite')):
    archived=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True)
-   try:
-    # Seek the composite primary key rather than scanning every archived frame.
-    ranges=[];generation=archived.execute('SELECT generation FROM frames ORDER BY generation LIMIT 1').fetchone()
-    while generation:
-     gen=generation[0];last=archived.execute('SELECT max(sequence) FROM frames WHERE generation=?',(gen,)).fetchone()[0];ranges.append((gen,last))
-     generation=archived.execute('SELECT generation FROM frames WHERE generation>? ORDER BY generation LIMIT 1',(gen,)).fetchone()
+   try:ranges=_generation_ends(archived)
    finally:archived.close()
    for gen,last in ranges:
     known=self.db.execute('SELECT last_sequence FROM archived_ranges WHERE generation=?',(gen,)).fetchone()
@@ -39,8 +46,12 @@ class RecognitionStore:
  def rotate(self):
   size=(self.db.execute('PRAGMA page_count').fetchone()[0]-self.db.execute('PRAGMA freelist_count').fetchone()[0])*self.db.execute('PRAGMA page_size').fetchone()[0]
   if size<self.partition_bytes:return
-  ranges=list(self.db.execute('SELECT generation,min(sequence),max(sequence),min(pts),max(pts) FROM frames GROUP BY generation'))
+  ranges=_generation_ends(self.db)
   if not ranges:return
+  # SQLite allows NULL in a composite key. A seek past NULL cannot reach
+  # the other generations, so keep grouped rollover for such databases.
+  if ranges[0][0] is None:
+   ranges=list(self.db.execute('SELECT generation,max(sequence) FROM frames GROUP BY generation'))
   folder=self.path.parent/'partitions';folder.mkdir(exist_ok=True)
   temp=folder/(str(time.time_ns())+'.pending');dest=temp.with_suffix('.sqlite')
   # A backup copies the entire freelist left by prior rollovers. Compact the
@@ -52,7 +63,7 @@ class RecognitionStore:
   fd=os.open(folder,os.O_RDONLY)
   try:os.fsync(fd)
   finally:os.close(fd)
-  for gen,first,last,start,end in ranges:
+  for gen,last in ranges:
    self.db.execute('DELETE FROM frames WHERE generation=? AND sequence<=?',(gen,last))
    self.db.execute('INSERT INTO archived_ranges VALUES(?,?) ON CONFLICT(generation) DO UPDATE SET last_sequence=max(last_sequence,excluded.last_sequence)',(gen,last))
   self.db.commit()

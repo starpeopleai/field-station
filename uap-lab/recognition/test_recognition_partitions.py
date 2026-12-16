@@ -1,10 +1,60 @@
 import sqlite3,tempfile,unittest
 from contextlib import closing
 from pathlib import Path
-from recognition_store import RecognitionStore
+from recognition_store import RecognitionStore, _generation_ends
 from recognition_history import History
 
 class PartitionTests(unittest.TestCase):
+    def test_generation_ends_do_not_scan_frame_history(self):
+        with tempfile.TemporaryDirectory() as d, closing(RecognitionStore(Path(d)/'results.sqlite')) as store:
+            db=store.db
+            self.assertEqual(_generation_ends(db),[])
+            db.executemany('INSERT INTO frames(generation,sequence) VALUES(?,?)',
+                           (('run-a',n) for n in range(4096)))
+            db.execute("INSERT INTO frames(generation,sequence) VALUES('run-b',0)")
+            # A full scan needs at least one SQLite instruction per row.
+            db.set_progress_handler(lambda: 1, 2000)
+            try:
+                self.assertEqual(_generation_ends(db),[('run-a',4095),('run-b',0)])
+            finally:
+                db.set_progress_handler(None,0)
+
+    def test_null_generation_cannot_hide_named_generations_during_rollover(self):
+        with tempfile.TemporaryDirectory() as d, closing(RecognitionStore(Path(d)/'results.sqlite')) as store:
+            store.partition_bytes=1
+            for gen,n in [(None,3),('run-a',7)]:
+                store.add(gen,dict(sequence=n,pts_seconds=n/60,received_epoch=100+n/60,observations=[]),'model')
+            store.commit(dict(last_sequence=7),None)
+            self.assertEqual(list(store.db.execute('SELECT * FROM archived_ranges ORDER BY generation')),
+                             [(None,3),('run-a',7)])
+            self.assertEqual(list(store.db.execute('SELECT generation,sequence FROM frames')),[(None,3)])
+
+    def test_rollover_preserves_each_generation_and_its_exact_boundary(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'results.sqlite'
+            with closing(RecognitionStore(path)) as store:
+                store.partition_bytes=1
+                store.rotate()
+                self.assertFalse((path.parent/'partitions').exists())
+                for gen,n in [('run-b',0),('run-a',9),('run-aa',42),('run-a',4)]:
+                    store.add(gen,dict(sequence=n,pts_seconds=n/60,received_epoch=100+n/60,
+                                       observations=[dict(box=[1,2,3,4])]),'model')
+                query='SELECT * FROM frames ORDER BY generation,sequence'
+                expected=list(store.db.execute(query))
+                store.commit(dict(generation='run-a',last_sequence=9),None)
+                ends=[('run-a',9),('run-aa',42),('run-b',0)]
+                self.assertEqual(list(store.db.execute('SELECT * FROM archived_ranges ORDER BY generation')),ends)
+                self.assertEqual(list(store.db.execute(query)),[])
+            archive=next((path.parent/'partitions').glob('*.sqlite'))
+            with closing(sqlite3.connect(archive)) as db:
+                self.assertEqual(list(db.execute(query)),expected)
+            with closing(RecognitionStore(path)) as store:
+                for gen,last in ends:
+                    row=dict(sequence=last,pts_seconds=last/60,received_epoch=100+last/60,observations=[])
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        store.add(gen,row,'model')
+                    store.add(gen,dict(row,sequence=last+1,pts_seconds=(last+1)/60),'model')
+
     def test_rollover_keeps_checkpoint_history_and_duplicate_guard(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'results.sqlite';store=RecognitionStore(path);store.partition_bytes=1
