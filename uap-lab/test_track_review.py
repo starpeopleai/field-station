@@ -10,11 +10,20 @@ class TrackReviewTests(unittest.TestCase):
   lab.save(self.folder/'annotations.json',self.rows);lab.save(self.folder/'review.json',{'completed':True,'reviewed_at':10});lab.save(self.data/'reviewed-videos.json',{'b'*64:{'completed':True,'reviewed_at':10}})
  def tearDown(self):self.patch.stop();self.tmp.cleanup()
  def test_link_preserves_labels_images_and_review_sha_history(self):
+  self.rows[1]['label']='airplane'
+  lab.save(self.folder/'annotations.json',self.rows)
   before=(self.data/'reviewed-videos.json').read_bytes();review=(self.folder/'review.json').read_bytes();r=link(self.vid,[a['id'] for a in self.rows]);self.assertEqual(r['observations'],3);self.assertEqual(len({a['track_id'] for a in r['annotations']}),1)
   self.assertEqual(before,(self.data/'reviewed-videos.json').read_bytes());self.assertEqual(review,(self.folder/'review.json').read_bytes());self.assertEqual([a['image'] for a in r['annotations']],[a['image'] for a in self.rows])
-  history=list((self.folder/'track-history').glob('*.json'));self.assertEqual(len(history),1);self.assertEqual(lab.read(history[0])['before'],self.rows)
+  expected=[dict(row,label='not_anomalous',original_label=row['label']) for row in self.rows]
+  history=list((self.folder/'track-history').glob('*.json'))
+  self.assertEqual(len(history),1)
+  # Inspect the stored audit directly so lab.read cannot normalize away a write error.
+  self.assertEqual(json.loads(history[0].read_text())['before'],expected)
+  self.assertEqual(lab.read(history[0])['before'],expected)
+  self.assertEqual([(a['label'],a['original_label']) for a in r['annotations']],
+                   [('not_anomalous',row['label']) for row in self.rows])
  def test_different_labels_and_same_native_frame_are_rejected(self):
-  self.rows[1]['label']='airplane';lab.save(self.folder/'annotations.json',self.rows)
+  self.rows[1]['label']='anomalous';lab.save(self.folder/'annotations.json',self.rows)
   with self.assertRaisesRegex(ValueError,'one label'):link(self.vid,[a['id'] for a in self.rows])
   self.rows[1]['label']='bird';self.rows[1]['frame_index']=1;lab.save(self.folder/'annotations.json',self.rows)
   with self.assertRaisesRegex(ValueError,'native frame'):link(self.vid,[a['id'] for a in self.rows])

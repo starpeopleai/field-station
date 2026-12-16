@@ -20,7 +20,7 @@ def parse_all(raw):
     return json.loads(raw)
 
 
-def benchmark(lab, count, interval, baseline_read=None):
+def benchmark(lab, count, interval, baseline_read=None, *, escaped=False):
     vid = 'b'*32
     folder = lab.video_path(vid)
     folder.mkdir(parents=True)
@@ -28,8 +28,12 @@ def benchmark(lab, count, interval, baseline_read=None):
     lab.save(folder/'video.json', dict(sha256='a'*64, width=1920, height=1080))
     frames = [dict(sequence=i, time=i*1001/60000, pts_seconds=30+i*1001/60000)
               for i in range(count)]
-    lab.save(folder/'recognition-frame-map.json',
-             dict(source_sha256='a'*64, generation='run-a', frames=frames))
+    frame_map = dict(source_sha256='a'*64, generation='run-a', frames=frames)
+    if escaped:
+        # An unrelated Unicode escape at the end forces both a full text scan
+        # and recursive normalization, even though this map has no label keys.
+        frame_map['note'] = 'café'
+    lab.save(folder/'recognition-frame-map.json', frame_map)
     obj = dict(box=[12, 34, 16, 16], proposed_track_id='x', suggested_label='anomalous',
                scores={'anomalous': .95, 'not_anomalous': .05}, ambiguous_link=False,
                direction_change_degrees=None, shape_descriptor=[.12345]*64)
@@ -60,9 +64,10 @@ def benchmark(lab, count, interval, baseline_read=None):
             assert page == expected
             if trial:
                 samples[name].append(elapsed)
+    workload = f'{count} frames, 1 in {interval}' + (', Unicode fallback' if escaped else '')
     for name, pairs in samples.items():
         for unit, values in zip(('wall', 'CPU'), zip(*pairs)):
-            print(f'{count} frames, 1 in {interval}, {name}, {unit} ms '
+            print(f'{workload}, {name}, {unit} ms '
                   f'{median(values):.2f} ({min(values):.2f}–{max(values):.2f})')
 
 
@@ -72,6 +77,9 @@ def main(baseline_read=None):
         for count, interval in ((36000, 120), (3600, 1)):
             with patch.object(lab, 'DATA', Path(tmp)/str(interval)):
                 benchmark(lab, count, interval, baseline_read)
+        if baseline_read is not None:
+            with patch.object(lab, 'DATA', Path(tmp)/'escaped'):
+                benchmark(lab, 36000, 120, baseline_read, escaped=True)
 
 
 if __name__ == '__main__':
