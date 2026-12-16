@@ -59,6 +59,32 @@ def scattered(n):
 
 
 class StateTests(unittest.TestCase):
+    def test_split_across_tiles_and_next_frame(self):
+        boxes = [[12 + 32*(i % 16), 12 + 32*(i // 16), 8, 8] for i in range(256)]
+        frames = [(0, 0., [[0, 0, 512, 512]]), (1, 1001/60000, boxes)]
+        split = exercise(self, native_tracks, frames)
+        self.assertTrue(all(row["ambiguous_link"] for row in split))
+        # The old large box remains a candidate, but its ranking must be rebuilt.
+        continued = exercise(self, native_tracks, frames + [(2, 2002/60000, [[252, 252, 8, 8]])])
+        self.assertEqual(continued[0]["first_sequence"], 0)
+
+    def test_competing_boxes_at_reverse_margin(self):
+        # A 20px track gives a 60px gate. The winner comes last, exactly
+        # 0.15 ahead at 9px. The second track has two equidistant contenders.
+        initial = [[90, 90, 20, 20], [290, 90, 20, 20]]
+        for dx in (8, 9, 10):
+            boxes = [[98 + dx, 98, 4, 4], [303, 98, 4, 4],
+                     [293, 98, 4, 4], [98, 98, 4, 4]]
+            rows = exercise(self, native_tracks, [(0, 0., initial), (1, .02, boxes)])
+            self.assertEqual([r["ambiguous_link"] for r in rows], [dx < 9, True, True, dx < 9])
+            self.assertEqual(rows[-1]["observation_count"], 1 if dx < 9 else 2)
+
+    def test_forward_split_still_competes_in_reverse_ranking(self):
+        initial = [[90, 90, 20, 20], [130, 90, 20, 20]]
+        boxes = [[118, 98, 4, 4], [84, 98, 4, 4]]
+        rows = exercise(self, native_tracks, [(0, 0., initial), (1, .02, boxes)])
+        self.assertEqual([r["ambiguous_link"] for r in rows], [True, True])
+
     def test_expiry_geometry_and_restore(self):
         for delta in (math.nextafter(.125, 0), .125, math.nextafter(.125, 1)):
             for dx in (math.nextafter(24., 0), 24., math.nextafter(24., 25)):
