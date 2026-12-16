@@ -39,9 +39,30 @@ import threading
 from contextlib import contextmanager,nullcontext
 _REVIEW_BATCH=threading.local()
 
-def current_review_index(data):
+def current_review_index(data,event_id=None):
  state=getattr(_REVIEW_BATCH,'state',None)
- return state['examples'] if state and state['root']==Path(data)/'email-reviews' else None
+ if not state or state['root']!=Path(data)/'email-reviews':return None
+ rows=state['examples']
+ changes=state['changes']
+ if event_id is not None and len(changes)<2:
+  # Avoid allocating a full event index for a single quick label.
+  rows=[r for r in rows if r.get('event_id')==event_id]
+ elif event_id is not None:
+  # Index only the original rows. Apply changes below on every lookup.
+  if 'by_event' not in state:
+   by_event={}
+   for row in rows:
+    key=row.get('event_id')
+    if isinstance(key,str):by_event.setdefault(key,[]).append(row)
+   state['by_event']=by_event
+  rows=state['by_event'].get(event_id,[])
+ if not changes:return rows
+ result=[]
+ for row in rows:
+  sample=row.get('sample_id',row.get('event_id'))
+  if not isinstance(sample,str) or sample not in changes:result.append(row)
+ result.extend(r for r in changes.values() if event_id is None or r.get('event_id')==event_id)
+ return result
 
 def batch_metadata_cache(data):
  state=getattr(_REVIEW_BATCH,'state',None)
@@ -110,12 +131,14 @@ def review_batch(data):
    paths=[p/'review.json' for p in examples.iterdir()] if examples.exists() else []
    with ThreadPoolExecutor(max_workers=4) as pool:rows=[r for r in pool.map(read_committed_review,paths) if r is not None]
    dirty=True
-  state=dict(root=root,examples=rows,dirty=dirty);_REVIEW_BATCH.state=state
+  state=dict(root=root,examples=rows,changes={},dirty=dirty);_REVIEW_BATCH.state=state
   try:yield
   finally:
    try:
     if state['dirty']:
-     rows=state['examples'];value=dict(updated_epoch=time.time(),examples=[{k:v for k,v in r.items() if k!='pre_review_models'} for r in rows],classes=sorted({e['label'] for e in rows if e.get('multiclass_ready') and not e.get('deleted')}))
+     state.pop('by_event',None)
+     rows=current_review_index(data)
+     value=dict(updated_epoch=time.time(),examples=[{k:v for k,v in r.items() if k!='pre_review_models'} for r in rows],classes=sorted({e['label'] for e in rows if e.get('multiclass_ready') and not e.get('deleted')}))
      temp=manifest.with_suffix('.tmp');temp.write_text(json.dumps(value,allow_nan=False));temp.replace(manifest)
      clear_pending_reviews(root)
    finally:del _REVIEW_BATCH.state
@@ -143,7 +166,6 @@ def store_review(data,record,crop_bytes):
     indexed=json.loads(manifest.read_text())['examples']
     if (root/'pending-index/enabled').exists():indexed=replay_pending_reviews(root,indexed)
   except (OSError,KeyError,ValueError):pass
-  if state:indexed=state['examples']
   target=root/'examples'/sample_id;target.mkdir(parents=True,exist_ok=True);p=target/'review.json';previous=json.loads(p.read_text()) if p.exists() else {}
   if record['reviewed_epoch']>=previous.get('reviewed_epoch',0):
    if (root/'pending-index/enabled').exists():save(root/'pending-index'/(sample_id+'.json'),dict(sample_id=sample_id))
@@ -152,11 +174,17 @@ def store_review(data,record,crop_bytes):
    temp=target/'native-object.tmp';temp.write_bytes(crop_bytes);temp.replace(target/'native-object.png');save(p,record)
    commit_review(data,record)
   save(audit,dict(record,previous=previous))
+  if state:
+   # Match remove-then-append order, including corrections and older retries.
+   current=json.loads(p.read_text())
+   state['changes'].pop(sample_id,None)
+   state['changes'][sample_id]=current
+   state['dirty']=True
+   return 'imported'
   if indexed is None:examples=[json.loads(p.read_text()) for p in (root/'examples').glob('*/review.json')]
   else:
    examples=[r for r in indexed if r.get('sample_id',r.get('event_id'))!=sample_id]
    examples.append(json.loads(p.read_text()))
-  if state:state.update(examples=examples,dirty=True)
-  else:save(root/'training-manifest.json',dict(updated_epoch=time.time(),examples=[{k:v for k,v in r.items() if k!='pre_review_models'} for r in examples],classes=sorted({e['label'] for e in examples if e.get('multiclass_ready') and not e.get('deleted')})))
-  if not state:clear_pending_reviews(root)
+  save(root/'training-manifest.json',dict(updated_epoch=time.time(),examples=[{k:v for k,v in r.items() if k!='pre_review_models'} for r in examples],classes=sorted({e['label'] for e in examples if e.get('multiclass_ready') and not e.get('deleted')})))
+  clear_pending_reviews(root)
   return 'imported'

@@ -73,7 +73,7 @@ def event_reviews(data,key):
  root=Path(data)/'email-reviews';examples=root/'examples';manifest=root/'training-manifest.json'
  try:
   from email_training import current_review_index
-  index=current_review_index(data);batched=index is not None
+  index=current_review_index(data,key);batched=index is not None
   stamp=manifest.stat().st_mtime_ns if manifest.exists() else 0
   if not batched:index=json.loads(manifest.read_text())['examples']
   # A new example created after the index requires discovery, including recovery
