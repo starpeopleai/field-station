@@ -54,20 +54,22 @@ def detections(data,before='',limit=100,include_obsolete=False):
  release=read(root.parent/'active-model-release.json',{})
  cleared_before=read(data/'review-queue-cleared.json',{}).get('cutoff_epoch',float('-inf'))
  from queue_index import ordered
- entries=ordered(root,boundary)
- keys=[key for stamp,key in entries];stamps=dict((key,stamp) for stamp,key in entries)
- rows=[];scanned=0;last=None
- for key in keys:
-  path=root/key/'event.json';scanned+=1;last=key
+ # One extra index row tells us whether to offer a cursor after a full scan.
+ scan_limit=500
+ entries=ordered(root,boundary,limit=scan_limit+1)
+ rows=[];cursor=None
+ for scanned,(stamp,key) in enumerate(entries,1):
+  path=root/key/'event.json'
   if key not in reviewed and not read(path.parent/'label-queue-dismissed.json',{}).get('dismissed') and read(path.parent/'delivery.json',{}).get('state') not in ('cancelled','expired') and (read(path.parent/'delivery.json',{}).get('state')!='suppressed' or read(path,{}).get('review_only')):
    e=read(path,{})
    obsolete=release.get('state')=='deployed' and release.get('health_verified') and e.get('model')!=release.get('version') and e.get('created_epoch',float('inf'))<=release['deployed_epoch'] and (release.get('clear_candidate_backlog') or time.time()-e.get('created_epoch',time.time())>=48*3600)
    name=e.get('native_crop','native-object.png')
    if (include_obsolete or not obsolete) and e.get('created_epoch',0)>cleared_before and name in ('native-object.png','object.png') and (path.parent/name).is_file():
     rows.append(dict(kind='detection',id=key,created=float(e.get('created_epoch',0)),suggested_label=e.get('classification','unknown'),image_url='/api/label-queue/image?id='+key,frame_url='/api/label-queue/image?full=1&id='+key,review_url='/email-review?id='+key))
-  if len(rows)>=limit or scanned>=500:break
- more=scanned<len(keys);cursor=str(stamps[last])+'~'+last if last and more else None
- return dict(items=rows,total=len(rows) if not before and not more else None,next_cursor=cursor,labels=sorted(LABELS))
+  if len(rows)>=limit or scanned>=scan_limit:
+   if scanned<len(entries):cursor=f'{stamp}~{key}'
+   break
+ return dict(items=rows,total=len(rows) if not before and cursor is None else None,next_cursor=cursor,labels=sorted(LABELS))
 
 def lease_videos(data,keys):
  """Keep actively displayed review sources local; idle tabs expire naturally."""

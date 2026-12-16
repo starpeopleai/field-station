@@ -60,6 +60,31 @@ class QueueTests(unittest.TestCase):
   self.assertEqual(first['items'],[]);self.assertIsNotNone(first['next_cursor'])
   second=label_queue.listing(self.data,before=first['next_cursor'])
   self.assertEqual(len(second['items']),3);self.assertIsNone(second['next_cursor'])
+ def test_queue_scan_uses_one_lookahead_and_resumes_with_tied_timestamps(self):
+  import queue_index
+  from contextlib import closing
+  root=self.root/'notifications/outbox'
+  stamp=1700000000000000123
+  with closing(queue_index.connect(root)) as db, db:
+   db.executemany('INSERT INTO entries VALUES (?,?)',((f'{i:032x}',stamp) for i in range(1,503)))
+  self.assertEqual(queue_index.ordered(root,limit=1),[(stamp,f'{502:032x}')])
+  self.assertEqual(queue_index.ordered(root,(stamp,f'{502:032x}'),limit=1),[(stamp,f'{501:032x}')])
+  # Only the oldest two detections are still actionable.
+  reviews=self.data/'email-reviews';(reviews/'examples').mkdir(parents=True)
+  records=[dict(event_id=f'{i:032x}',human_confirmed=True) for i in range(3,503)]
+  (reviews/'training-manifest.json').write_text(json.dumps(dict(examples=records)))
+  with unittest.mock.patch.object(queue_index,'ordered',wraps=queue_index.ordered) as ordered:
+   first=label_queue.listing(self.data)
+   ordered.assert_called_once_with(root,None,limit=501)
+  self.assertEqual(first['items'],[])
+  self.assertEqual(first['next_cursor'],f'd:{stamp}~{3:032x}')
+  second=label_queue.listing(self.data,before=first['next_cursor'])
+  self.assertEqual([r['id'] for r in second['items']],[f'{2:032x}',f'{1:032x}'])
+  self.assertIsNone(second['next_cursor'])
+  # Exactly 500 remaining entries must not produce a phantom page.
+  exact=label_queue.listing(self.data,before=f'd:{stamp}~{501:032x}')
+  self.assertEqual(exact,second)
+  self.assertEqual(len(queue_index.ordered(root)),502)
  def test_unified_queue_includes_only_actionable_videos(self):
   for i in range(10,14):
    folder=self.data/'videos'/f'{i:032x}';folder.mkdir(parents=True)

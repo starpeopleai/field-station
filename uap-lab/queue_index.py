@@ -14,7 +14,8 @@ def touch(root,key):
  with connect(root) as db:db.execute('INSERT INTO entries VALUES (?,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp',(key,time.time_ns()))
  db.close()
 
-def ordered(root,boundary=None):
+def ordered(root,boundary=None,*,limit=-1):
+ """Reconcile all new events, then return the requested prefix (-1 for all)."""
  root=Path(root)
  if not root.exists():return []
  with connect(root) as db:
@@ -25,6 +26,6 @@ def ordered(root,boundary=None):
      try:new.append((e.name,e.stat().st_mtime_ns))
      except FileNotFoundError:continue
   db.executemany('INSERT OR IGNORE INTO entries VALUES (?,?)',new)
-  if boundary:rows=list(db.execute('SELECT stamp,id FROM entries WHERE (stamp,id)<(?,?) ORDER BY stamp DESC,id DESC',boundary))
-  else:rows=list(db.execute('SELECT stamp,id FROM entries ORDER BY stamp DESC,id DESC'))
+  if boundary:rows=list(db.execute('SELECT stamp,id FROM entries WHERE (stamp,id)<(?,?) ORDER BY stamp DESC,id DESC LIMIT ?',(*boundary,limit)))
+  else:rows=list(db.execute('SELECT stamp,id FROM entries ORDER BY stamp DESC,id DESC LIMIT ?',(limit,)))
  db.close();return rows
