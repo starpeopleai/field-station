@@ -24,16 +24,29 @@ def save(path,value):
     temp=path.with_suffix('.tmp-'+uuid.uuid4().hex)
     temp.write_text(json.dumps(value,indent=2));temp.replace(path)
 
-def read(path,default=None):
-    def normalize(value):
-        if isinstance(value,list):return [normalize(v) for v in value]
-        if isinstance(value,dict):
-            result={k:canonical_label(v) if k=='label' else normalize(v) for k,v in value.items()}
-            if 'label' in value and result['label']!=value['label']:result.setdefault('original_label',value['label'])
-            return result
-        return value
-    try:return normalize(json.loads(path.read_text()))
-    except (OSError,ValueError):return default
+def _normalize_labels(value):
+    if isinstance(value, list):
+        return [_normalize_labels(v) for v in value]
+    if isinstance(value, dict):
+        result = {k: canonical_label(v) if k == 'label' else _normalize_labels(v)
+                  for k, v in value.items()}
+        if 'label' in value and result['label'] != value['label']:
+            result.setdefault('original_label', value['label'])
+        return result
+    return value
+
+def read(path, default=None):
+    try:
+        raw = path.read_text()
+        value = json.loads(raw)
+        # Avoid rebuilding large frame maps and timelines. A JSON key spelling
+        # "label" must appear literally or contain a Unicode escape.
+        if '"label"' not in raw and '\\u' not in raw:
+            return value
+        del raw  # Release the source text before rebuilding nested containers.
+        return _normalize_labels(value)
+    except (OSError, ValueError):
+        return default
 
 def checked_id(value):
     if not re.fullmatch('[a-f0-9]{32}',str(value)):raise ValueError('Invalid ID')

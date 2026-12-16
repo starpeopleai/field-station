@@ -1,4 +1,4 @@
-"""Compare server-side suggestion pagination with and without empty-frame parsing."""
+"""Compare suggestion pagination by observation decoder or metadata reader."""
 import json
 import os
 import sqlite3
@@ -20,7 +20,7 @@ def parse_all(raw):
     return json.loads(raw)
 
 
-def benchmark(lab, count, interval):
+def benchmark(lab, count, interval, baseline_read=None, *, escaped=False):
     vid = 'b'*32
     folder = lab.video_path(vid)
     folder.mkdir(parents=True)
@@ -28,8 +28,12 @@ def benchmark(lab, count, interval):
     lab.save(folder/'video.json', dict(sha256='a'*64, width=1920, height=1080))
     frames = [dict(sequence=i, time=i*1001/60000, pts_seconds=30+i*1001/60000)
               for i in range(count)]
-    lab.save(folder/'recognition-frame-map.json',
-             dict(source_sha256='a'*64, generation='run-a', frames=frames))
+    frame_map = dict(source_sha256='a'*64, generation='run-a', frames=frames)
+    if escaped:
+        # An unrelated Unicode escape at the end forces both a full text scan
+        # and recursive normalization, even though this map has no label keys.
+        frame_map['note'] = 'café'
+    lab.save(folder/'recognition-frame-map.json', frame_map)
     obj = dict(box=[12, 34, 16, 16], proposed_track_id='x', suggested_label='anomalous',
                scores={'anomalous': .95, 'not_anomalous': .05}, ambiguous_link=False,
                direction_change_degrees=None, shape_descriptor=[.12345]*64)
@@ -41,11 +45,15 @@ def benchmark(lab, count, interval):
                        (('run-a', i, f['pts_seconds'], 1000+f['time'], 'v', blob if i%interval == 0 else '[]')
                         for i, f in enumerate(frames)))
 
-    samples = {parse_all: [], decode_observations: []}
+    versions = {'parse_all': (lab.read, parse_all), 'decode_observations': (lab.read, decode_observations)}
+    if baseline_read is not None:
+        versions = {'baseline': (baseline_read, decode_observations), 'current': (lab.read, decode_observations)}
+    samples = {name: [] for name in versions}
     expected = None
     for trial in range(10):
-        for decoder in (samples if trial%2 == 0 else reversed(samples)):
-            with patch.object(recognition_review, 'decode_observations', decoder):
+        for name in (versions if trial%2 == 0 else reversed(versions)):
+            reader, decoder = versions[name]
+            with patch.object(lab, 'read', reader), patch.object(recognition_review, 'decode_observations', decoder):
                 start, cpu = perf_counter(), process_time()
                 page = recognition_review.proposals(vid, after=99)
                 elapsed = (perf_counter()-start)*1000, (process_time()-cpu)*1000
@@ -55,16 +63,24 @@ def benchmark(lab, count, interval):
                 assert [item['sequence'] for item in page['items']] == [i*interval for i in range(100, 200)]
             assert page == expected
             if trial:
-                samples[decoder].append(elapsed)
-    for decoder, pairs in samples.items():
+                samples[name].append(elapsed)
+    workload = f'{count} frames, 1 in {interval}' + (', Unicode fallback' if escaped else '')
+    for name, pairs in samples.items():
         for unit, values in zip(('wall', 'CPU'), zip(*pairs)):
-            print(f'{count} frames, 1 in {interval}, {decoder.__name__}, {unit} ms '
+            print(f'{workload}, {name}, {unit} ms '
                   f'{median(values):.2f} ({min(values):.2f}–{max(values):.2f})')
 
 
-if __name__ == '__main__':
+def main(baseline_read=None):
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, UAP_LAB_DATA=tmp):
         import lab
         for count, interval in ((36000, 120), (3600, 1)):
             with patch.object(lab, 'DATA', Path(tmp)/str(interval)):
-                benchmark(lab, count, interval)
+                benchmark(lab, count, interval, baseline_read)
+        if baseline_read is not None:
+            with patch.object(lab, 'DATA', Path(tmp)/'escaped'):
+                benchmark(lab, 36000, 120, baseline_read, escaped=True)
+
+
+if __name__ == '__main__':
+    main()

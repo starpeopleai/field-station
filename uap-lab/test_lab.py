@@ -4,6 +4,46 @@ os.environ['UAP_LAB_DATA']=tempfile.mkdtemp(prefix='uap-lab-test-')
 os.environ['UAP_LAB_RESERVE_BYTES']='0'
 import lab
 import cv2,numpy as np
+
+class MetadataReadTests(unittest.TestCase):
+    def test_frame_map_skips_normalization_and_rereads_replacements(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                lab, '_normalize_labels', side_effect=AssertionError('Frame map rebuilt')):
+            path = Path(tmp)/'recognition-frame-map.json'
+            frames = [dict(sequence=i, pts_seconds=5+i*1001/60000, time=t)
+                      for i, t in enumerate((0., .017, .017, .05))]
+            expected = dict(source_sha256='a'*64, generation='run-a', frames=frames)
+            lab.save(path, expected)
+            result = lab.read(path)
+            self.assertEqual(result, expected)
+            result['frames'].clear()
+            self.assertEqual(lab.read(path), expected)
+            replacement = dict(expected, source_sha256='b'*64, frames=frames[1:])
+            lab.save(path, replacement)
+            self.assertEqual(lab.read(path), replacement)
+
+    def test_literal_and_escaped_labels_keep_originals_and_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'annotations.json'
+            for key in ('label', r'la\u0062el', r'\u006c\u0061\u0062\u0065\u006c'):
+                with self.subTest(key=key):
+                    path.write_text(r'{"rows":[{"KEY":"bird"},{"KEY":"mountain","original_label":"prior"},'
+                                    r'{"KEY":"anomalous","suggested_label":"bird"}]}'.replace('KEY',key))
+                    self.assertEqual(lab.read(path), {'rows': [
+                        dict(label='not_anomalous', original_label='bird'),
+                        dict(label='landscape', original_label='prior'),
+                        dict(label='anomalous', suggested_label='bird')]})
+
+    def test_missing_and_incomplete_documents_return_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'metadata.json'
+            default = object()
+            self.assertIs(lab.read(path, default), default)
+            for raw in ('{"frames":[', '{"label":"bird"'):
+                path.write_text(raw)
+                self.assertIs(lab.read(path, default), default)
+
 class PipelineTest(unittest.TestCase):
     def test_native_pipeline_and_boundary_exports(self):
         vid='1'*32;folder=lab.video_path(vid);folder.mkdir();images=folder/'input';images.mkdir()
@@ -27,8 +67,22 @@ class PipelineTest(unittest.TestCase):
         for path in (out/event['full_size'],out/event['crops'][0]['file']):
             info=json.loads(lab.run_command([lab.FFPROBE,'-v','error','-count_frames','-show_streams','-of','json',str(path)]));self.assertEqual(int(info['streams'][0]['nb_read_frames']),5)
         times=lab.read(out/'timestamps.json')['times'];self.assertAlmostEqual(times[1]-times[0],1/7,places=5)
-        # Tree is a selectable, trainable label and model versions are immutable.
-        lab.annotate(vid,2/7,dict(x=30/128,y=30/96,w=16/128,h=16/96),'tree');new=lab.train();self.assertIn('tree',new['classes']);self.assertNotEqual(model['id'],new['id']);self.assertEqual(len(model['examples']),1)
+        # Frame zero is a true negative. A retired label must leave no annotation.
+        bounds = dict(x=30/128, y=30/96, w=16/128, h=16/96)
+        annotations = folder/'annotations.json'
+        before = annotations.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'Unknown label'):
+            lab.annotate(vid, 0, bounds, 'tree')
+        self.assertEqual(annotations.read_bytes(), before)
+
+        original = lab.DATA/'models'/model['id']/'model.json'
+        snapshot = original.read_bytes()
+        lab.annotate(vid, 0, bounds, 'not_anomalous')
+        new = lab.train()
+        self.assertEqual(new['classes'], ['anomalous', 'not_anomalous'])
+        self.assertNotEqual(model['id'], new['id'])
+        self.assertEqual(len(model['examples']), 1)
+        self.assertEqual(original.read_bytes(), snapshot)
     def test_validation_and_boundaries(self):
         self.assertEqual(lab.groups([0,1,4,5,8]),[[0,1],[4,5],[8]])
         for value in ('../secret','x'*32,''):
