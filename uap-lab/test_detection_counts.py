@@ -4,6 +4,34 @@ from unittest.mock import patch
 from detection_library import listing
 
 class DetectionCountsTests(unittest.TestCase):
+ def test_overlapping_views_count_all_visible_rows_before_pagination(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   data=Path(tmp)/'lab';data.mkdir()
+   keys=[f'video:{i:032x}:{i:032x}' for i in range(7)]
+   rows=[dict(id=keys[i],kind='video',created=100,captured_epoch=stamp,label=label,human_reviewed=reviewed)
+         for i,(stamp,label,reviewed) in enumerate([
+          (9.99,'anomalous',False),(10,'anomalous',False),(10,'not_anomalous',False),
+          (10.25,'anomalous',True),(10.5,'not_anomalous',True),(10.99,'satellite',True),
+          (11,'anomalous',True)])]
+   (data/'starred-objects.json').write_text(json.dumps(dict(objects={keys[i]:{} for i in (1,2,4,6)})))
+   (data/'review-pins.json').write_text(json.dumps({keys[1]:200}))
+   expected=dict(all=[1,5,4,3,2],starred=[1,4,2],anomalous=[1,3],not_anomalous=[4,2],
+                 needs_review=[1],human_reviewed=[5,4,3],human_reviewed_anomalous=[3])
+   counts={view:len(indices) for view,indices in expected.items()}
+   with patch.dict('os.environ',CAPTURE_STATION_ROOT=tmp,XDG_RUNTIME_DIR=''), \
+        patch('detection_library.refresh',return_value=((123,rows),False,None)):
+    for view,indices in expected.items():
+     with self.subTest(view=view):
+      before=''
+      for offset in range(0,len(indices),2):
+       page=listing(data,view,before,2,captured_from=10,captured_to=10)
+       self.assertEqual(page['counts'],counts)
+       self.assertEqual(page['total'],len(indices))
+       self.assertEqual([(r['id'],r['captured_epoch']) for r in page['items']],
+                        [(keys[i],rows[i]['captured_epoch']) for i in indices[offset:offset+2]])
+       before=page['next_cursor']
+       self.assertEqual(bool(before),offset+2<len(indices))
+
  def test_manual_total_checks_current_manifests_without_loading_card_details(self):
   import manual_recordings
   with tempfile.TemporaryDirectory() as tmp:

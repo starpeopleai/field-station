@@ -161,6 +161,24 @@ def shared_page(data,view,before,limit,**filters):
    with _PAGE_LOCK:del _PAGES_IN_FLIGHT[key]
  return deepcopy(result.result())
 
+def _select_view(rows,view):
+ """Count overlapping views and select rows in their existing order."""
+ counts=dict.fromkeys(VIEWS,0)
+ selected=[]
+ for row in rows:
+  memberships=['all']
+  if row['starred']:memberships.append('starred')
+  if row['human_reviewed']:memberships.append('human_reviewed')
+  if row['label']=='anomalous':
+   memberships.append('anomalous')
+   # The legacy needs_review view includes only unreviewed anomalies.
+   memberships.append('human_reviewed_anomalous' if row['human_reviewed'] else 'needs_review')
+  elif row['label']=='not_anomalous':
+   memberships.append('not_anomalous')
+  for name in memberships:counts[name]+=1
+  if view in memberships:selected.append(row)
+ return selected,counts
+
 def listing(data,view='all',before='',limit=100,wait=False,classification=None,review_status=None,export=False,captured_from=None,captured_to=None):
  from capture_time_filter import bounds,filter_objects
  start,end=bounds(captured_from,captured_to)
@@ -204,14 +222,8 @@ def listing(data,view='all',before='',limit=100,wait=False,classification=None,r
  rows=[dict(row,starred=canonical(row['id']) in bookmarks) for row in rows]
  if export:return [dict(row) for row in rows if row['kind'] in ('detection','review')]
  if start is not None or end is not None:rows=filter_objects(data,rows,records,start,end)
- counts={v:0 for v in VIEWS}
- def matches(row,v):
-  if v=='starred':return row.get('starred',False)
-  if v=='human_reviewed_anomalous':return row['human_reviewed'] and row['label']=='anomalous'
-  return v=='all' or (row['human_reviewed'] if v=='human_reviewed' else (not row['human_reviewed'] and row['label']=='anomalous') if v=='needs_review' else row['label']==v)
- for row in rows:
-  for v in VIEWS:counts[v]+=matches(row,v)
- filtered=[r for r in rows if matches(r,view)];filter_counts=None
+ filtered,counts=_select_view(rows,view)
+ filter_counts=None
  if classification is not None or review_status is not None:
   from review_filters import select
   filtered,filter_counts=select(filtered,classification or 'all',review_status or 'all')
