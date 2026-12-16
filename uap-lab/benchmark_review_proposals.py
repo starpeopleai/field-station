@@ -1,0 +1,70 @@
+"""Compare server-side suggestion pagination with and without empty-frame parsing."""
+import json
+import os
+import sqlite3
+import tempfile
+import zlib
+from contextlib import closing
+from pathlib import Path
+from statistics import median
+from time import perf_counter, process_time
+from unittest.mock import patch
+
+import recognition_review
+from recognition.journal_codec import PREFIX, decode_observations, encode_observations
+
+
+def parse_all(raw):
+    if isinstance(raw, bytes) and raw.startswith(PREFIX):
+        raw = zlib.decompress(raw[len(PREFIX):])
+    return json.loads(raw)
+
+
+def benchmark(lab, count, interval):
+    vid = 'b'*32
+    folder = lab.video_path(vid)
+    folder.mkdir(parents=True)
+    (lab.DATA/'recognition').mkdir()
+    lab.save(folder/'video.json', dict(sha256='a'*64, width=1920, height=1080))
+    frames = [dict(sequence=i, time=i*1001/60000, pts_seconds=30+i*1001/60000)
+              for i in range(count)]
+    lab.save(folder/'recognition-frame-map.json',
+             dict(source_sha256='a'*64, generation='run-a', frames=frames))
+    obj = dict(box=[12, 34, 16, 16], proposed_track_id='x', suggested_label='anomalous',
+               scores={'anomalous': .95, 'not_anomalous': .05}, ambiguous_link=False,
+               direction_change_degrees=None, shape_descriptor=[.12345]*64)
+    blob = encode_observations(json.dumps([obj]))
+    with closing(sqlite3.connect(lab.DATA/'recognition/results.sqlite')) as db, db:
+        db.execute('CREATE TABLE frames(generation TEXT, sequence INTEGER, pts REAL, epoch REAL, '
+                   'model TEXT, observations TEXT, PRIMARY KEY(generation,sequence))')
+        db.executemany('INSERT INTO frames VALUES(?,?,?,?,?,?)',
+                       (('run-a', i, f['pts_seconds'], 1000+f['time'], 'v', blob if i%interval == 0 else '[]')
+                        for i, f in enumerate(frames)))
+
+    samples = {parse_all: [], decode_observations: []}
+    expected = None
+    for trial in range(10):
+        for decoder in (samples if trial%2 == 0 else reversed(samples)):
+            with patch.object(recognition_review, 'decode_observations', decoder):
+                start, cpu = perf_counter(), process_time()
+                page = recognition_review.proposals(vid, after=99)
+                elapsed = (perf_counter()-start)*1000, (process_time()-cpu)*1000
+            if expected is None:
+                expected = page
+                assert page['analyzed_frames'] == count and page['total_suggestions'] == count//interval
+                assert [item['sequence'] for item in page['items']] == [i*interval for i in range(100, 200)]
+            assert page == expected
+            if trial:
+                samples[decoder].append(elapsed)
+    for decoder, pairs in samples.items():
+        for unit, values in zip(('wall', 'CPU'), zip(*pairs)):
+            print(f'{count} frames, 1 in {interval}, {decoder.__name__}, {unit} ms '
+                  f'{median(values):.2f} ({min(values):.2f}–{max(values):.2f})')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, UAP_LAB_DATA=tmp):
+        import lab
+        for count, interval in ((36000, 120), (3600, 1)):
+            with patch.object(lab, 'DATA', Path(tmp)/str(interval)):
+                benchmark(lab, count, interval)

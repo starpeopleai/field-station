@@ -24,6 +24,14 @@ class RecoveryTests(unittest.TestCase):
   audit=json.loads((self.folder/'analysis-recovery.json').read_text())
   self.assertFalse(audit['global_motion_metrics_available'])
   self.assertEqual(recover_event_journal(self.journal,self.dbpath,dict(generation='new')),0)
+ def test_empty_frame_between_detections_keeps_original_timing(self):
+  with closing(sqlite3.connect(self.dbpath)) as db,db:
+   db.execute("UPDATE frames SET observations='[]' WHERE sequence=2")
+  self.assertEqual(recover_event_journal(self.journal,self.dbpath,dict(generation='new')),3)
+  expected=[dict(sequence=i,pts_seconds=i/60,received_epoch=100+i/60) for i in (1,2,3)]
+  self.assertEqual([r[0] for r in self.records],expected)
+  self.assertEqual([r[1] for r in self.records],[[[1,2,3,4]],[],[[1,2,3,4]]])
+  self.assertEqual(self.saved[-1]['analyzed_frames'],13)
  def test_replay_applies_capture_time_to_motion_triggers(self):
   data=self.root/'uap-lab'/'recognition';data.mkdir(parents=True)
   dbpath=data/'results.sqlite';self.dbpath.rename(dbpath)

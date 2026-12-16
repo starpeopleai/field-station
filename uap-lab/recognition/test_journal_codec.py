@@ -1,9 +1,22 @@
 import json,sqlite3,tempfile,unittest
 from pathlib import Path
+from unittest.mock import patch
 from journal_codec import encode_observations,decode_observations
 from recognition_store import RecognitionStore
 
 class CodecTests(unittest.TestCase):
+ def test_empty_frame_returns_a_fresh_list_without_parsing_json(self):
+  with patch.object(json,'loads',side_effect=AssertionError('Parsed empty frame')):
+   first=decode_observations('[]')
+   first.append({'box':[1,2,3,4]})
+   self.assertEqual(decode_observations('[]'),[])
+
+ def test_only_exact_empty_array_text_takes_shortcut(self):
+  for raw in ('[ ]',b'[]','{}','[0]','[{"box":[1,2,3,4]}]'):
+   self.assertEqual(decode_observations(raw),json.loads(raw))
+  for raw in ('','[','[]x',b'[]x'):
+   with self.assertRaises(json.JSONDecodeError):decode_observations(raw)
+
  def test_lossless_and_legacy(self):
   rows=[dict(box=[1.2,3.4,5,6],shape_descriptor=[.12345]*64,suggested_label='anomalous',proposed_track_id=str(i)) for i in range(2500)]
   raw=json.dumps(rows);encoded=encode_observations(raw)
