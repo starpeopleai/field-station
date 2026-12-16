@@ -1,8 +1,15 @@
+import json
+import os
+from pathlib import Path
 import random
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from recognition_alerts import AlertOutbox
+import numpy as np
+from PIL import Image
+
+from recognition_alerts import AlertOutbox, render_screenshot
 
 
 def repeated_detections(count):
@@ -26,6 +33,44 @@ def repeated_detections(count):
 
 
 class AlertGroupingTests(unittest.TestCase):
+    def test_simultaneous_alerts_share_one_encoding_only_within_a_frame(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=str(root)))
+        self.enterContext(patch('air_traffic.attach'))
+        self.enterContext(patch('review_color.request'))
+        box = AlertOutbox(root / 'notifications' / 'outbox')
+        frame = np.zeros((96, 160, 3), dtype=np.uint8)
+        observations = [
+            dict(box=[0, 0, 16, 12], suggested_label='anomalous', model='v',
+                 scores={'anomalous': .9}, proposed_track_id='left'),
+            dict(box=[144, 84, 16, 12], suggested_label='not_anomalous', model='v',
+                 scores={'anomalous': .1}, proposed_track_id='right')]
+        save = Image.Image.save
+        for seq in (1, 2):
+            # Reuse the array after both groups expire. No previous pixels may leak.
+            frame[:] = [10, 20, seq * 50]
+            frame[:12, :16] = 200
+            row = dict(sequence=seq, pts_seconds=11 * seq, received_epoch=100 + 11 * seq,
+                       alert_frame=frame, observations=observations)
+            with patch.object(Image.Image, 'save', autospec=True, side_effect=save) as saves:
+                self.assertEqual(box.submit('run-test', row, [0, 1], [b'', b'']), 2)
+            # One clean full frame and two individually marked full frames.
+            self.assertEqual(sum(call.args[0].size == (160, 96) for call in saves.call_args_list), 3)
+            folders = [box.root / group['id'] for group in box.groups]
+            self.assertFalse((folders[0] / 'source-frame.png').samefile(folders[1] / 'source-frame.png'))
+            for folder, obs in zip(folders, observations, strict=True):
+                event = json.loads((folder / 'event.json').read_text())
+                self.assertEqual(event['track'], obs['proposed_track_id'])
+                self.assertEqual(event['classification'], obs['suggested_label'])
+                self.assertEqual(event['pts_seconds'], row['pts_seconds'])
+                self.assertEqual(event['detected_epoch'], row['received_epoch'])
+                bounds = render_screenshot(frame, obs['box'], root / 'object.png')
+                self.assertEqual(event['bounds'], bounds)
+                for name in ('source-frame.png', 'object.png', 'native-object.png', 'object-detail.png'):
+                    self.assertEqual((folder / name).read_bytes(), (root / name).read_bytes(), name)
+            restarted = AlertOutbox(box.root)
+            self.assertEqual(restarted.submit('run-test', row, [0, 1], [b'', b'']), 0)
+
     def test_shuffled_repeats_preserve_group_order_and_restart_state(self):
         for count in (4, 32, 128):
             with self.subTest(count=count), tempfile.TemporaryDirectory() as root:

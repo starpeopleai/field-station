@@ -1,5 +1,5 @@
 """Notify on the first anomalous frame; group repeats across unstable proposal IDs."""
-import hashlib,json,math,os,time,sqlite3
+import hashlib,io,json,math,os,time,sqlite3
 from bisect import bisect_left, bisect_right
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont
@@ -61,11 +61,17 @@ def publish_notice(root,event):
   atomic(p,dict(id=event['id'],epoch=event['created_epoch']))
  except (OSError,sqlite3.Error):pass # Navigation hints must never interrupt detection capture.
 
-def render_screenshot(frame,bounds,path):
- """Preserve the full frame; separately save clean native and enlarged object crops."""
+def render_screenshot(frame,bounds,path,*,source_png=None):
+ """Save clean, marked and cropped views. A shared PNG buffer must belong to this frame alone."""
  image=Image.fromarray(frame).convert('RGB');w,h=image.size;x,y,bw,bh=map(int,bounds)
  if bw<=0 or bh<=0 or x<0 or y<0 or x+bw>w or y+bh>h:raise ValueError('Invalid native object bounds')
- image.save(path.with_name('source-frame.png'))
+ source=path.with_name('source-frame.png')
+ if source_png is None:
+  image.save(source)
+ else:
+  # Share only the unmarked encoding. Each event owns an independent file.
+  if source_png.tell()==0:image.save(source_png,format='PNG')
+  source.write_bytes(source_png.getvalue())
  # The visible review rectangle is the exact source region used for BOTH the detail and training crop.
  from crop_geometry import context_bounds
  bx,by,mark_w,mark_h=context_bounds(bounds,w,h)
@@ -120,6 +126,7 @@ class AlertOutbox:
   self.satellite_checks={k:v for k,v in self.satellite_checks.items() if k[0]==generation and 0<=pts-v[0].start<=4}
   used=set();queued=0;changed=False
   by_x=None
+  source_png=None
   for i in indices:
    obs=row['observations'][i]
    if obs.get('suggested_label') not in ('anomalous','not_anomalous'):continue
@@ -154,7 +161,10 @@ class AlertOutbox:
    key=g['id'];folder=self.root/key;folder.mkdir(exist_ok=True)
    if folder.is_symlink():raise ValueError('Unsafe alert directory')
    if (folder/'event.json').exists():g['notified']=True;changed=True;continue
-   review_bounds=render_screenshot(frame,obs['box'],folder/'object.png')
+   # One submit owns exactly one frame. Allocate only on the first new
+   # alert, and keep the single-candidate path streaming directly to disk.
+   if source_png is None and len(indices)>1:source_png=io.BytesIO()
+   review_bounds=render_screenshot(frame,obs['box'],folder/'object.png',source_png=source_png)
    event=dict(schema=3,id=key,created_epoch=time.time(),detected_epoch=row['received_epoch'],generation=generation,sequence=row['sequence'],pts_seconds=pts,track=obs['proposed_track_id'],model=obs['model'],score=obs['scores']['anomalous'],bounds=review_bounds,detection_bounds=obs['box'],flag_source='model',human_confirmed=False,screenshots=['object.png','object-detail.png'],native_crop='native-object.png',native_crop_sha256=hashlib.sha256((folder/'native-object.png').read_bytes()).hexdigest(),screenshot_description='Uncropped original frame with a yellow box, plus the exact boxed region smoothly enlarged with bicubic interpolation to at least 1024 pixels on its longest side. Display smoothing does not add captured detail',classification=obs['suggested_label'],review_only=obs['suggested_label']!='anomalous',scientific_qualification=False,persistence_seconds=pts-g['first'],grouped_observations=g['hits'],group_first_pts=g['first'],group_id=g['id'])
    import sys
    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
