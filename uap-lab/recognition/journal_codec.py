@@ -9,5 +9,8 @@ def encode_observations(raw):
     return compressed if len(compressed)<len(data)*0.875 else raw
 
 def decode_observations(raw):
+    # The writer stores frames without proposals as this exact SQLite text.
+    if raw == '[]':
+        return []
     if isinstance(raw,bytes) and raw.startswith(PREFIX):raw=zlib.decompress(raw[len(PREFIX):])
     return json.loads(raw)
