@@ -203,6 +203,36 @@ class MotionTests(unittest.TestCase):
     self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=3))
     self.assertLess(sum(call.args[0].size for call in blur.call_args_list),base.size)
 
+ def test_separate_label_passes_keep_top_to_bottom_order_and_clipped_boxes(self):
+  base=np.full((541,961),100,np.uint8)
+  frame=base.copy()
+  # The horizontal split finds the lower group first. The upper group
+  # starts on adjacent scan lines, where the native block grid matters.
+  frame[100:108,901:909]=33
+  frame[101:109,860:868]=33
+  frame[-8:,:11]=33
+  for image in (frame,frame.T.copy()):
+   with self.subTest(shape=image.shape):
+    local,full=NativeMotion(),NativeMotion()
+    for detector in (local,full):detector.update(np.full_like(image,100),0)
+    with patch('native_motion._detail_regions',side_effect=lambda changed,region:(region,)):
+     expected=full.update(image,.06)
+    self.assertEqual(len(expected[0]),3)
+    with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+     self.assertEqual(local.update(image,.06),expected)
+     self.assertLess(sum(call.args[0].size for call in label.call_args_list),image.size//16)
+    self.assertEqual(local.last_pts,.06)
+    np.testing.assert_array_equal(local.background,full.background)
+
+ def test_interleaved_rows_keep_native_label_order_across_horizontal_split(self):
+  base=np.full((541,961),100,np.uint8)
+  frame=base.copy()
+  for y,x in [(10,10),(270,900),(500,10)]:frame[y:y+8,x:x+8]=33
+  detector=NativeMotion()
+  detector.update(base,0)
+  boxes,_=detector.update(frame,.02)
+  self.assertEqual(boxes,[[10,10,10,10],[900,270,10,10],[10,500,10,10]])
+
  def test_object_crossing_split_keeps_one_box(self):
   base=np.full((541,961),100,np.uint8)
   frame=base.copy()
