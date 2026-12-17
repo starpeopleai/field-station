@@ -113,6 +113,18 @@ def replay_pending_reviews(root,rows):
 def clear_pending_reviews(root):
  for marker in (root/'pending-index').glob('*.json'):marker.unlink()
 
+def _training_manifest(rows,updated_epoch):
+ # Existing manifest rows already omit model snapshots. Only full review
+ # records from saves or recovery need a copy before serialization.
+ examples=[]
+ for row in rows:
+  if 'pre_review_models' in row:
+   row=row.copy()
+   del row['pre_review_models']
+  examples.append(row)
+ classes=sorted({r['label'] for r in rows if r.get('multiclass_ready') and not r.get('deleted')})
+ return dict(updated_epoch=updated_epoch,examples=examples,classes=classes)
+
 @contextmanager
 def review_batch(data):
  import fcntl,time
@@ -138,7 +150,7 @@ def review_batch(data):
     if state['dirty']:
      state.pop('by_event',None)
      rows=current_review_index(data)
-     value=dict(updated_epoch=time.time(),examples=[{k:v for k,v in r.items() if k!='pre_review_models'} for r in rows],classes=sorted({e['label'] for e in rows if e.get('multiclass_ready') and not e.get('deleted')}))
+     value=_training_manifest(rows,time.time())
      temp=manifest.with_suffix('.tmp');temp.write_text(json.dumps(value,allow_nan=False));temp.replace(manifest)
      clear_pending_reviews(root)
    finally:del _REVIEW_BATCH.state
@@ -185,6 +197,6 @@ def store_review(data,record,crop_bytes):
   else:
    examples=[r for r in indexed if r.get('sample_id',r.get('event_id'))!=sample_id]
    examples.append(json.loads(p.read_text()))
-  save(root/'training-manifest.json',dict(updated_epoch=time.time(),examples=[{k:v for k,v in r.items() if k!='pre_review_models'} for r in examples],classes=sorted({e['label'] for e in examples if e.get('multiclass_ready') and not e.get('deleted')})))
+  save(root/'training-manifest.json',_training_manifest(examples,time.time()))
   clear_pending_reviews(root)
   return 'imported'

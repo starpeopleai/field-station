@@ -3,6 +3,26 @@ from pathlib import Path
 from unittest.mock import patch
 from email_training import review_batch,current_review_index
 class JournalTests(unittest.TestCase):
+ def test_recovery_reuses_manifest_rows_and_strips_only_model_snapshots(self):
+  with tempfile.TemporaryDirectory() as t:
+   data=Path(t);root=data/'email-reviews';pending=root/'pending-index'
+   pending.mkdir(parents=True);(pending/'enabled').touch()
+   first=dict(event_id='a'*32,label='anomalous',reviewed_epoch=1.25,multiclass_ready=True)
+   second=dict(first,event_id='b'*32,label='not_anomalous',deleted=True,reviewed_epoch=2.5)
+   manifest=root/'training-manifest.json'
+   manifest.write_text(json.dumps(dict(examples=[first,dict(second,deleted=False,reviewed_epoch=2)])))
+   sample=root/'examples'/second['event_id'];sample.mkdir(parents=True)
+   recovered=dict(second,pre_review_models={})
+   (sample/'review.json').write_text(json.dumps(recovered))
+   (pending/(sample.name+'.json')).touch()
+   with patch('email_training.json.dumps',wraps=json.dumps) as encode,patch('time.time',return_value=3.75):
+    with review_batch(data):
+     rows=current_review_index(data)
+   self.assertEqual(json.loads(manifest.read_text()),dict(updated_epoch=3.75,examples=[first,second],classes=['anomalous']))
+   self.assertEqual(rows,[first,recovered])
+   # The serializer should receive the existing clean row, even during recovery.
+   self.assertIs(encode.call_args.args[0]['examples'][0],rows[0])
+
  def test_batch_corrections_keep_manifest_order_and_current_event_revision(self):
   from email_review import annotation_revision,event_reviews
   from email_training import store_review
