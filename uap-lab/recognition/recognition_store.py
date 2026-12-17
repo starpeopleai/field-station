@@ -102,7 +102,11 @@ class AsyncRecognitionStore:
       if command[0]=='add':store.add(*command[1:])
       if command[0]=='commit':
        _,state,background,future=command;started=time.perf_counter();store.commit(state,background);self.commit_seconds+=time.perf_counter()-started;self.last_committed=state;future.set_result(state)
-     finally:self.pending.task_done()
+     finally:
+      # The next get() can block indefinitely. Both the command tuple and
+      # its unpacked background would keep the completed snapshot alive.
+      command=background=None
+      self.pending.task_done()
    except BaseException as exc:
     self.error=exc
     if not self.ready.done():self.ready.set_exception(exc)
