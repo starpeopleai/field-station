@@ -26,13 +26,33 @@ def invalidate():
  global _REVISION
  with _LOCK:_REVISION+=1;_CACHE.clear();_OVERRIDES.clear()
 
-def reviewed(key,category):
- global _REVISION
+class _BatchRows:
+ """Find just this batch's rows once per published library snapshot."""
+ def __init__(self,items):
+  self.keys={item['id'] for item in items if isinstance(item.get('id'),str)}
+  self.matches={}
+
+ def candidates(self,name,rows):
+  # Called under _LOCK. A refresh can replace the list between saves,
+  # including successive partial publications with the same timestamp.
+  cached=self.matches.get(name)
+  if cached is None or cached[0] is not rows:
+   # A persisted snapshot may contain malformed rows while refresh is in progress.
+   matches=[row for row in rows if isinstance(row,dict)
+            and isinstance(row.get('id'),str) and row['id'] in self.keys]
+   cached=(rows,matches)
+   self.matches[name]=cached
+  return cached[1]
+
+def reviewed(key,category,batch_rows=None):
  with _LOCK:
   _OVERRIDES[key]=category
   for name,(stamp,rows) in _CACHE.items():
+   if batch_rows is not None:rows=batch_rows.candidates(name,rows)
    for row in rows:
-    if row['id']==key:row.update(label=category,human_reviewed=True)
+    try:row_id=row['id']
+    except (KeyError,TypeError):continue  # Single saves scan the unfiltered snapshot.
+    if row_id==key:row.update(label=category,human_reviewed=True)
 
 def refresh(data,wait=False):
  name=str(data)
@@ -254,7 +274,7 @@ def listing(data,view='all',before='',limit=100,wait=False,classification=None,r
   if start is None and end is None:_SOURCE_COUNTS[str(Path(data))]=(time.monotonic(),dict(source_counts))
  return dict(items=page,total=filtered_total,source_counts=source_counts,counts=counts,filter_counts=filter_counts,counts_indexing=cached is None or cached[0]==0,indexing=indexing and not ((view=='needs_review' or review_status=='needs_review') and arrivals_complete),ready=cached is not None or arrivals_complete,index_error=error,next_cursor=cursor,labels=sorted(LABELS))
 
-def label(data,body):
+def label(data,body,*,batch_rows=None):
  """Idempotent human corrections use original crops and retain review history."""
  import label_queue,labeled_frames
  from email_training import store_review
@@ -272,7 +292,7 @@ def label(data,body):
     return dict(saved=True,id=key,label=category)
    existing=read(data/'email-reviews/examples'/key/'review.json',{})
    if not existing.get('human_confirmed') or existing.get('deleted'):
-    result=label_queue.label(data,dict(body,allow_update=True));reviewed(key,category);return result
+    result=label_queue.label(data,dict(body,allow_update=True));reviewed(key,category,batch_rows);return result
    parts=['review',key,key]
   else:parts=key.split(':')
   if len(parts)!=3 or parts[0] not in ('review','video','preserved') or any(not re.fullmatch('[a-f0-9]{32}',v) for v in parts[1:]):raise ValueError('Invalid object')
@@ -311,7 +331,7 @@ def label(data,body):
      prior=read(folder/'review.json',{})
      if prior.get('completed') and not prior.get('automated_event'):
       prior['reviewed_at']=time.time();lab.save(folder/'review.json',prior);record_decision(folder,read(folder/'video.json',{}),prior)
-  reviewed(key,category);return dict(saved=True,id=key,label=category,human_reviewed=True)
+  reviewed(key,category,batch_rows);return dict(saved=True,id=key,label=category,human_reviewed=True)
 
 
 def label_batch(data,body):
@@ -344,13 +364,14 @@ def _label_batch(data,body):
   return dict(results=results+[dict(saved=False,retryable=True,id=i.get('id'),request_id=i.get('request_id'),error='Reviews are saving; retry shortly') for i in items])
  try:
   with review_batch(data):
+   batch_rows=_BatchRows(items) if len(items)>1 else None
    for item in items:
     if reset_before and (not isinstance(item.get('queued_at'),(int,float)) or item['queued_at']<=reset_before):
      results.append(dict(saved=False,discarded=True,id=item.get('id'),request_id=item.get('request_id'),error='Pending label discarded at your request'));continue
     from object_omission import omitted
     if omitted(data,item.get('id')):
      results.append(dict(saved=False,discarded=True,id=item.get('id'),request_id=item.get('request_id'),error='Object was deleted'));continue
-    try:results.append(dict(label(data,item),request_id=item.get('request_id')))
+    try:results.append(dict(label(data,item,batch_rows=batch_rows),request_id=item.get('request_id')))
     except (ValueError,OSError,KeyError,TypeError) as exc:
      import errno,logging
      logging.warning('Review save failed for %s: %s',item.get('id'),exc)
