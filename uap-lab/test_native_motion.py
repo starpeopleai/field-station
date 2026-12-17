@@ -394,6 +394,74 @@ class MotionTests(unittest.TestCase):
     self.assertEqual(local.last_pts,.06)
     np.testing.assert_array_equal(local.background,full.background)
 
+ def test_sparse_targets_do_not_rescan_empty_columns_after_filtering(self):
+  base=np.random.default_rng(731).integers(157,164,(1080,1920),dtype=np.uint8)
+  local,full=NativeMotion(),NativeMotion()
+  for detector in (local,full):detector.update(base,0)
+  for i in range(2):
+   frame=base.copy()
+   for x,y in ((20,20),(20,1000),(1820,500)):
+    cv2.circle(frame,(x+i,y+i),12,50,-1)
+   pts=(i+1)*1001/60000
+   with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+    expected=full.update(frame,pts)
+   self.assertEqual(len(expected[0]),3)
+   with patch.object(cv2,'boundingRect',wraps=cv2.boundingRect) as scan:
+    self.assertEqual(local.update(frame,pts),expected)
+   # Only the initial motion bounds need more than half the frame.
+   self.assertLessEqual(sum(call.args[0].size>frame.size//2 for call in scan.call_args_list),1)
+   self.assertEqual(local.last_pts,pts)
+   np.testing.assert_array_equal(local.background,full.background)
+
+ def test_target_crossing_long_axis_split_still_allows_perpendicular_gap(self):
+  base=np.full((541,961),100,np.uint8)
+  frame=base.copy()
+  # The middle target straddles the horizontal midpoint. Keep adjacent
+  # scan lines in native block order and clip the bottom-right target.
+  for y,x in [(11,0),(10,476),(500,120),(533,953)]:
+   frame[y:y+8,x:x+8]=33
+  for image in (frame,frame.T.copy()):
+   with self.subTest(shape=image.shape):
+    local,full=NativeMotion(),NativeMotion()
+    for detector in (local,full):detector.update(np.full_like(image,100),0)
+    with patch('native_motion._MIN_SPLIT_SAVINGS',image.size+1):
+     expected=full.update(image,.06)
+    self.assertEqual(len(expected[0]),4)
+    with patch.object(cv2,'GaussianBlur',wraps=cv2.GaussianBlur) as blur:
+     self.assertEqual(local.update(image,.06),expected)
+    self.assertLess(sum(call.args[0].size for call in blur.call_args_list),image.size//2)
+    self.assertEqual(local.last_pts,.06)
+    np.testing.assert_array_equal(local.background,full.background)
+
+ def test_split_bands_crop_sparse_detail_before_labeling(self):
+  base=np.full((1080,1920),120,np.uint8)
+  for delta,targets,limit in [(20,(),230400),
+                              (12,((450,440),(450,640)),12450),
+                              (12,((20,440),(1900,440)),100000),
+                              (12,((20,640),(1900,640)),100000)]:
+   # Transposing puts both bands in one label pass. The last two crops
+   # are tall enough for compaction but lie on just one side of the gap.
+   for transpose in (False,True):
+    with self.subTest(delta=delta,targets=targets,transpose=transpose):
+     initial=base.T.copy() if transpose else base
+     local,full=NativeMotion(),NativeMotion()
+     for detector in (local,full):detector.update(initial,0)
+     for i,change in enumerate((-delta,delta)):
+      frame=base.copy()
+      frame[:490]=frame[-490:]=120+change
+      for x,y in targets:cv2.circle(frame,(x+3*i,y),12,50,-1)
+      if transpose:frame=frame.T.copy()
+      pts=(i+1)*1001/60000
+      with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+       expected=full.update(frame,pts)
+      self.assertEqual(len(expected[0]),2)
+      self.assertEqual(expected[1]['global_change'],delta==20)
+      with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+       self.assertEqual(local.update(frame,pts),expected)
+      self.assertLessEqual(sum(call.args[0].size for call in label.call_args_list),limit)
+      self.assertEqual(local.last_pts,pts)
+      np.testing.assert_array_equal(local.background,full.background)
+
  def test_object_crossing_split_keeps_one_box(self):
   base=np.full((541,961),100,np.uint8)
   frame=base.copy()

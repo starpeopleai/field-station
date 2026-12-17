@@ -37,29 +37,36 @@ def _padded_region(changed, left=0, top=0):
 
 
 def _detail_regions(changed, region):
-    # Try one split along the longer axis on large, widely spread changes.
-    # Each half contains an extremum of the original bounding rectangle.
+    # Prefer the longer axis. A target crossing its midpoint can still
+    # leave a large empty band in the other direction.
     mask = changed[region]
     if mask.size < _MIN_SPLIT_SAVINGS:
         return (region,)
     height, width = mask.shape
     top, left = region[0].start, region[1].start
-    if width >= height:
-        mid = width // 2
-        first = _padded_region(mask[:, :mid], left, top)
-        second = _padded_region(mask[:, mid:], left+mid, top)
-        axis = 1
-    else:
-        mid = height // 2
-        first = _padded_region(mask[:mid], left, top)
-        second = _padded_region(mask[mid:], left, top+mid)
-        axis = 0
-    # Never apply a crop's artificial border to changes in the other half.
-    if first[axis].stop > second[axis].start:
-        return (region,)
-    if mask.size - changed[first].size - changed[second].size < _MIN_SPLIT_SAVINGS:
-        return (region,)
-    return first, second
+    longer = 1 if width >= height else 0
+    for axis in (longer, 1-longer):
+        mid = mask.shape[axis] // 2
+        if mid <= _DETAIL_PAD:
+            break
+        if axis != longer:
+            # Avoid a second bounding-box scan on dense exposure changes.
+            band = slice(mid-_DETAIL_PAD, mid+_DETAIL_PAD)
+            if cv2.hasNonZero(mask[:, band] if axis == 1 else mask[band]):
+                break
+        if axis == 1:
+            first = _padded_region(mask[:, :mid], left, top)
+            second = _padded_region(mask[:, mid:], left+mid, top)
+        else:
+            first = _padded_region(mask[:mid], left, top)
+            second = _padded_region(mask[mid:], left, top+mid)
+        # Never apply a crop's artificial border to changes in the other half.
+        if first[axis].stop > second[axis].start:
+            continue
+        if mask.size - changed[first].size - changed[second].size >= _MIN_SPLIT_SAVINGS:
+            return first, second
+        break
+    return (region,)
 
 
 def _filter_detail(local, pixels, kernel):
@@ -98,6 +105,22 @@ def _label_mask(changed, region, *, align_right=False):
     return changed[top:rows.stop, left:right], top, left
 
 
+def _filtered_region(changed, details, top, left):
+    # Filtering only removes pixels. Find the union in label-mask
+    # coordinates without scanning the empty space between detail regions.
+    bounds = []
+    for rows, cols in details:
+        pixels = changed[rows, cols]
+        if cv2.hasNonZero(pixels):
+            bounds.append(_padded_region(pixels, cols.start-left, rows.start-top))
+    if not bounds:
+        return None
+    if len(bounds) == 1:
+        return bounds[0]
+    return tuple(slice(min(s.start for s in axis), max(s.stop for s in axis))
+                 for axis in zip(*bounds))
+
+
 def _compact_columns(mask, parts, left):
     # Both padded regions retain their dilation margins. Remove an even
     # number of empty columns to keep the right group on the same 2x2 grid.
@@ -106,6 +129,10 @@ def _compact_columns(mask, parts, left):
     if gap * mask.shape[0] < _MIN_SPLIT_SAVINGS:
         return mask, 0, 0
     cut = first[1].stop - left
+    # Filtering can leave detail on only one side. Compact only if
+    # the cropped mask still spans the gap.
+    if cut <= 0 or cut + gap >= mask.shape[1]:
+        return mask, 0, 0
     return cv2.hconcat([mask[:, :cut], mask[:, cut+gap:]]), cut, gap
 
 
@@ -162,19 +189,23 @@ class NativeMotion:
         # Both dilations together expand foreground by at most two pixels,
         # well inside the blur padding except at the actual frame edges.
         regions=_label_regions(parts,region)
+        joined=len(parts)==2 and len(regions)==1
         for bounds in regions:
             mask,top,left=_label_mask(changed,bounds)
-            if not cv2.hasNonZero(mask):
-                continue
             # A broad exposure change may leave only a few compact edges.
             # Trimming just a few columns can slow labeling, so compare
             # actual sizes after padding, block alignment and clipping.
-            if len(parts)==1 and mask.size>=_MIN_SPLIT_SAVINGS:
-                cropped,y,x=_label_mask(mask,_padded_region(mask),align_right=True)
+            if mask.size>=_MIN_SPLIT_SAVINGS:
+                filtered=_filtered_region(changed,details if joined else (bounds,),top,left)
+                if filtered is None:
+                    continue
+                cropped,y,x=_label_mask(mask,filtered,align_right=True)
                 if mask.size-cropped.size>=_MIN_SPLIT_SAVINGS:
                     mask,top,left=cropped,top+y,left+x
+            elif not cv2.hasNonZero(mask):
+                continue
             cut=gap=0
-            if len(parts)==2 and len(regions)==1:
+            if joined:
                 mask,cut,gap=_compact_columns(mask,parts,left)
             mask=cv2.dilate(mask,kernel)
             mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
