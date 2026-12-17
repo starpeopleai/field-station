@@ -66,13 +66,16 @@ def _label_regions(parts, region):
     return (region,)
 
 
-def _label_mask(changed, region):
+def _label_mask(changed, region, *, align_right=False):
     # OpenCV labels 8-connected components in 2x2 blocks. Round the
     # origin out to the native block grid to retain full-frame order.
     # Any extra row or column is already zero.
     rows, cols = region
     top, left = rows.start & ~1, cols.start & ~1
-    return changed[top:rows.stop, left:cols.stop], top, left
+    # Odd widths can make labeling slower even after a substantial crop.
+    # Extend the crop by at most one column, clipped by the input view.
+    right = (cols.stop + 1) & ~1 if align_right else cols.stop
+    return changed[top:rows.stop, left:right], top, left
 
 
 def _compact_columns(mask, parts, left):
@@ -135,10 +138,9 @@ class NativeMotion:
             # Trimming just a few columns can slow labeling, so compare
             # actual sizes after padding, block alignment and clipping.
             if len(parts)==1 and mask.size>=_MIN_SPLIT_SAVINGS:
-                tight=_padded_region(mask,left,top)
-                cropped,y,x=_label_mask(changed,tight)
+                cropped,y,x=_label_mask(mask,_padded_region(mask),align_right=True)
                 if mask.size-cropped.size>=_MIN_SPLIT_SAVINGS:
-                    mask,top,left=cropped,y,x
+                    mask,top,left=cropped,top+y,left+x
             cut=gap=0
             if len(parts)==2 and len(regions)==1:
                 mask,cut,gap=_compact_columns(mask,parts,left)
