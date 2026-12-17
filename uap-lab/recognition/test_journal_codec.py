@@ -1,10 +1,27 @@
 import json,sqlite3,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-from journal_codec import encode_observations,decode_observations
+import journal_codec
+from journal_codec import count_observations,encode_observations,decode_observations
 from recognition_store import RecognitionStore
 
 class CodecTests(unittest.TestCase):
+ @unittest.skipIf(journal_codec.orjson is None,'optional orjson unavailable')
+ def test_off_page_counts_avoid_standard_json_for_compressed_frames(self):
+  payload=encode_observations(json.dumps([dict(shape_descriptor=[.125]*64)]*5))
+  self.assertIsInstance(payload,bytes)
+  with patch.object(json,'loads',side_effect=AssertionError('Used standard JSON decoder')):
+   self.assertEqual(count_observations(payload),5)
+
+ def test_counts_match_decoding_with_legacy_json_and_without_orjson(self):
+  raw=json.dumps([dict(box=[1,2,3,4],note='nested ],[',scores={'bird':.9})]*40)
+  for parser in (journal_codec.orjson,None):
+   with patch.object(journal_codec,'orjson',parser):
+    for value in ('[]',b'[ ]',raw,encode_observations(raw),'[{"score":NaN}]'):
+     self.assertEqual(count_observations(value),len(decode_observations(value)))
+    with self.assertRaises(json.JSONDecodeError):
+     count_observations('[{}]x')
+
  def test_empty_frame_returns_a_fresh_list_without_parsing_json(self):
   with patch.object(json,'loads',side_effect=AssertionError('Parsed empty frame')):
    first=decode_observations('[]')

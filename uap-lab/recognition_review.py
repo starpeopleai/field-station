@@ -1,5 +1,5 @@
 from recognition_history import History
-from recognition.journal_codec import decode_observations
+from recognition.journal_codec import count_observations,decode_observations
 """Read-only suggestions aligned by exact encoded packet identity, never guessed time."""
 import bisect,hashlib,json,sqlite3
 from contextlib import closing
@@ -77,7 +77,17 @@ def proposals(vid,after=-1,limit=100):
   rows=connection.execute('SELECT sequence,observations FROM frames WHERE generation=? AND sequence>=? AND sequence<=? ORDER BY sequence',(origin['generation'],frames[0]['sequence'],frames[-1]['sequence']))
   for sequence,encoded in rows:
    if sequence not in by_sequence:continue
-   analyzed+=1;frame=by_sequence[sequence]
+   analyzed+=1
+   if len(items)>=limit:
+    ordinal+=count_observations(encoded)
+    continue
+   if ordinal<=after:
+    count=count_observations(encoded)
+    # The cursor can split a frame. Decode that frame normally for the page.
+    if ordinal+count<=after+1:
+     ordinal+=count
+     continue
+   frame=by_sequence[sequence]
    for observation in decode_observations(encoded):
     index=ordinal;ordinal+=1
     if index<=after or len(items)>=limit:continue
