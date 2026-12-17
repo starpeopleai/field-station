@@ -27,4 +27,4 @@ if commit==expected:print('Snapshot unchanged');raise SystemExit(0)
 run('git','push','--force-with-lease=refs/heads/public-snapshot:'+expected,'origin',commit+':refs/heads/public-snapshot')
 # This repository contains generated output only. Do not accumulate raw snapshot history.
 run('git','reflog','expire','--expire=now','--all');run('git','gc','--prune=now')
-print(json.dumps(dict(published=True,objects=manifest['objects'],commit=commit)))
+print(json.dumps(dict(pushed=True,objects=manifest['objects'],commit=commit)))

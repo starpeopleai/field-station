@@ -12,8 +12,12 @@ with (ROOT/'refresh.lock').open('a') as lock:
  def run(script,*args):subprocess.run([sys.executable,str(CODE/script),*map(str,args)],check=True,timeout=900)
  stage=ROOT/'incoming'
  if stage.exists():shutil.rmtree(stage)
- previous=json.loads((ROOT/'site/snapshot/manifest.json').read_text()) if (ROOT/'site/snapshot/manifest.json').exists() else {}
- status(state='syncing',started_epoch=time.time(),last_success_epoch=previous.get('captured_epoch'))
+ from pages_delivery import confirm
+ try:
+  previous=json.loads((ROOT/'status.json').read_text())
+  last_success=previous.get('last_success_epoch') if previous.get('verified') or previous.get('state') in ('deploying','syncing','retry') else None
+ except (FileNotFoundError,ValueError):last_success=None
+ status(state='syncing',started_epoch=time.time(),last_success_epoch=last_success)
  try:
   helper='/Users/ufo-files-agent/field-migration/ssh-field.py'
   run('pull.py','--helper',helper,'--output',stage)
@@ -26,6 +30,6 @@ with (ROOT/'refresh.lock').open('a') as lock:
   source=ROOT/'source'
   if source.exists():shutil.rmtree(source)
   stage.rename(source)
-  value=json.loads((ROOT/'site/snapshot/manifest.json').read_text());status(state='published',last_success_epoch=value['captured_epoch'],objects=value['objects'],finished_epoch=time.time())
+  confirm(ROOT/'site',status,last_success)
  except Exception as e:
-  status(state='retry',last_success_epoch=previous.get('captured_epoch'),error=type(e).__name__,checked_epoch=time.time());raise
+  status(state='retry',last_success_epoch=last_success,error=type(e).__name__,checked_epoch=time.time());raise
