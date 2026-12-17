@@ -8,7 +8,38 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
-from motion_trigger import MotionTrigger, motion_array, motion_score, changed_regions, annotate_motion, validate_polygon, region_geometry
+from motion_trigger import MotionTrigger, motion_array, motion_mask, motion_score, changed_regions, annotate_motion, validate_polygon, region_geometry
+
+
+class MotionMaskTests(TestCase):
+    def test_neighbor_storage_skips_quiet_and_excluded_rows(self):
+        before=np.full((64,48),100,dtype=np.uint8)
+        after=before+20
+        region=np.ones_like(before,dtype=bool)
+        region[48:]=False
+        after[48:]=0
+        arrays=SimpleNamespace(**vars(np))
+        arrays.zeros=Mock(wraps=np.zeros)
+        with patch('motion_trigger.np',arrays):
+            self.assertFalse(motion_mask(before,after,18,region).any())
+            arrays.zeros.assert_not_called()
+            # Exactly three changes at threshold. Only the center has three neighbors including itself.
+            after[17,12:15]=[102,138,102]
+            mask=motion_mask(before,after,18,region)
+        self.assertEqual(np.argwhere(mask).tolist(),[[17,13]])
+        arrays.zeros.assert_called_once_with((3,48),dtype=np.uint8)
+
+    def test_border_pixels_vote_but_are_never_reported(self):
+        before=np.full((17,26),255,dtype=np.uint8)[:,::2]
+        after=np.zeros_like(before)
+        after[0,:2]=after[1,1]=255
+        after[-1,-2:]=after[-2,-2]=255
+        # After correcting a -255 exposure shift, the six bright pixels are at threshold.
+        original=after.copy()
+        mask=motion_mask(before,after,255)
+        self.assertEqual(np.argwhere(mask).tolist(),[[1,1],[15,11]])
+        np.testing.assert_array_equal(after,original)
+        self.assertTrue((before==255).all())
 
 
 class ChangedRegionsTests(TestCase):

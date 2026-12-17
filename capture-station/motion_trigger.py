@@ -136,19 +136,27 @@ def motion_array(image, suppress_clouds=False):
 
 
 def motion_mask(before, after, threshold, region=None):
-    delta = after.astype(np.int16)-before.astype(np.int16)
+    delta = np.subtract(after, before, dtype=np.int16)
     # Remove a uniform exposure shift; require neighboring changed pixels.
     sample=delta[::8,::8]
     if region is not None:sample=sample[region[::8,::8]]
     delta -= int(np.median(sample)) if sample.size else 0
-    changed = np.abs(delta)>=threshold
+    np.abs(delta, out=delta)
+    changed = delta>=threshold
     if region is not None:changed &= region
-    neighbors = np.zeros(changed.shape, dtype=np.uint8)
-    for dy in (-1,0,1):
-        for dx in (-1,0,1):
-            neighbors[1:-1,1:-1] += changed[1+dy:changed.shape[0]-1+dy,1+dx:changed.shape[1]-1+dx]
-    mask = changed & (neighbors>=3)
-    return mask
+
+    rows = np.flatnonzero(changed.any(axis=1))
+    if not rows.size:
+        return changed
+    # Pad the view by one row so only the image border is excluded as a center.
+    band = changed[max(0, rows[0]-1):rows[-1]+2]
+    h, w = band.shape
+    neighbors = np.zeros(band.shape, dtype=np.uint8)
+    for y in range(3):
+        for x in range(3):
+            neighbors[1:-1,1:-1] += band[y:y+h-2,x:x+w-2]
+    band &= neighbors>=3
+    return changed
 
 
 def group_regions(regions, gap=12):
