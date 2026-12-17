@@ -59,6 +59,32 @@ def scattered(n):
 
 
 class StateTests(unittest.TestCase):
+    def test_numpy_batches_only_admitted_pairs_within_each_tile(self):
+        # One possible match per box, exactly at the inclusive 24px gate.
+        # The last tile falls just below or exactly on the batching cutoff.
+        for tail in (11, 12):
+            before = scattered(64 + tail)
+            after = [[x + 24, y, w, h] for x, y, w, h in before]
+            frames = [(0, 0., before), (1, 1001/60000, after), (2, 2002/60000, [])]
+            with self.subTest(tail=tail), patch.object(native_tracks, "nearby", None), \
+                    patch.object(np, "divide", wraps=np.divide) as divide:
+                exercise(self, native_tracks, frames)
+                sizes = [call.args[0].size for call in divide.call_args_list]
+                self.assertEqual(sizes, [64] if tail == 11 else [64, 12])
+
+    def test_batched_costs_preserve_reverse_margin_and_order(self):
+        # Six tracks, each with two contenders. The closer box comes last.
+        # Vary the gate so the exact 0.15 margin occurs at both 9 and 18px.
+        before, after = [], []
+        for i, size in enumerate((20, 20, 20, 40, 40, 40)):
+            x = 100 + 250*i
+            before.append([x - size//2, 100 - size//2, size, size])
+            dx = (8 + i % 3) * (size//20)
+            after.extend([[x + dx - 2, 98, 4, 4], [x - 2, 98, 4, 4]])
+        rows = exercise(self, native_tracks, [(0, 0., before), (1, .02, after)])
+        self.assertEqual([r["ambiguous_link"] for r in rows],
+                         [True, True, False, False, False, False] * 2)
+
     def test_split_across_tiles_and_next_frame(self):
         boxes = [[12 + 32*(i % 16), 12 + 32*(i // 16), 8, 8] for i in range(256)]
         frames = [(0, 0., [[0, 0, 512, 512]]), (1, 1001/60000, boxes)]

@@ -78,6 +78,17 @@ _prepare_rows=_load_rows()
 _FIELDS=('cx','cy','vx','vy','pts','box')
 
 
+def _tile_pairs(distance, gate):
+    """Yield admitted pairs and their normalized costs in row-major order."""
+    rows, cols = np.nonzero(distance <= gate)
+    # Gathering two arrays costs more than scalar division for sparse tiles.
+    if len(rows) < 12:
+        return ((r, c, float(distance[r, c] / gate[r, c]))
+                for r, c in zip(rows.tolist(), cols.tolist()))
+    costs = np.divide(distance[rows, cols], gate[rows, cols])
+    return zip(rows.tolist(), cols.tolist(), costs.tolist())
+
+
 class NativeTracks:
     def __init__(self,generation,max_gap=.15):
         self.generation=generation;self.max_gap=max_gap;self.tracks={};self.serial=0;self.last_sequence=None;self.last_pts=None
@@ -113,9 +124,8 @@ class NativeTracks:
                         bb=b[first:first+64];cx=bb[:,0]+bb[:,2]/2;cy=bb[:,1]+bb[:,3]/2
                         gate=np.maximum(24,3*np.maximum(np.maximum(bb[:,2],bb[:,3])[:,None],t[:,5]))+np.minimum(80,np.hypot(t[:,2],t[:,3])*dt)
                         distance=np.hypot(cx[:,None]-px,cy[:,None]-py)
-                        rows,cols=np.nonzero(distance<=gate)
-                        for row,col in zip(rows.tolist(),cols.tolist()):
-                            i=first+row;key=keys[col];cost=float(distance[row,col]/gate[row,col])
+                        for row,col,cost in _tile_pairs(distance,gate):
+                            i=first+row;key=keys[col]
                             by_box.setdefault(i,[]).append((cost,key));by_track.setdefault(key,[]).append((cost,i))
                 else:
                     if reduce_pairs is not None:best=_TwoBest(len(b),keys)

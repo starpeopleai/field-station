@@ -1,4 +1,4 @@
-"""Compare tracking a region that splits into small boxes with stable grids."""
+"""Compare tracking splits, stable grids and closely spaced moving boxes."""
 from statistics import median
 from time import process_time_ns
 
@@ -23,6 +23,10 @@ def cases():
     before = [[0, 0, 192, 96]] + [[960 + 80*i, 300, 8, 8] for i in range(8)]
     after = [[8 + 24*x, 8 + 24*y, 8, 8] for y in range(4) for x in range(8)]
     yield before, after + [[964 + 80*i, 300, 8, 8] for i in range(8)], 200
+    # Distinct targets with several neighbors inside each tracking gate.
+    for side, repeats in ((6, 100), (12, 20)):
+        boxes = [[500 + 10*x, 500 + 10*y, 6, 6] for y in range(side) for x in range(side)]
+        yield boxes, [[x + 2, y + 1, w, h] for x, y, w, h in boxes], repeats
 
 
 def benchmark(baseline=None):
