@@ -5,31 +5,34 @@ import numpy as np
 
 # Splitting, compacting or cropping a mask must save substantial work.
 _MIN_SPLIT_SAVINGS = 128 * 1024
+_MOTION_THRESHOLD = 8
+# The 15x15 blur radius plus one pixel for the 2x2 edge erosion.
+_DETAIL_PAD = 7 + 1
 
 
-def _erosion_rows(changed):
-    # Probe at most eight bands, stopping at the first change on each
-    # side. Small trims do not pay for the probes and in-place erosion.
-    height = changed.shape[0]
+def _motion_rows(difference):
+    # Probe the differences before building a mask. Every omitted pixel
+    # is below both the motion and the exposure thresholds.
+    height = difference.shape[0]
+    if difference.size < 2 * _MIN_SPLIT_SAVINGS:
+        return 0, height
     step = (height + 7) // 8
     top, bottom = 0, height
-    while top + step < bottom and not cv2.hasNonZero(changed[top:top+step]):
+    while top < bottom and difference[top:top+step].max() < _MOTION_THRESHOLD:
         top += step
-    while bottom - step > top and not cv2.hasNonZero(changed[bottom-step:bottom]):
+    if top >= bottom:
+        return 0, 0
+    while bottom - step > top and difference[bottom-step:bottom].max() < _MOTION_THRESHOLD:
         bottom -= step
-    if bottom - top > height // 2:
-        return 0, height
-    # The 2x2 kernel reads the current and preceding rows. Keep one
-    # zero row so a cropped top edge behaves like the frame interior.
-    return max(0, top - 1), bottom
+    # Keep blur context and align the origin with native 2x2 label blocks.
+    return max(0, top - _DETAIL_PAD) & ~1, min(height, bottom + _DETAIL_PAD)
 
 
 def _padded_region(changed, left=0, top=0):
-    # Include the 15x15 blur radius plus one pixel for the 2x2 edge erosion.
     x, y, w, h = cv2.boundingRect(changed)
     x += left
     y += top
-    pad = 7 + 1
+    pad = _DETAIL_PAD
     return np.s_[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
 
 
@@ -123,31 +126,28 @@ class NativeMotion:
         # The background is updated for every real frame, never a sampled preview.
         cv2.accumulateWeighted(gray,self.background,.04)
         h,w=gray.shape;boxes=[]
+        offset,end=_motion_rows(difference)
+        if end==0:
+            return [],dict(warming=False,global_change=False,candidate_count=0)
+        if offset or end<h:
+            difference=difference[offset:end]
+            gray=gray[offset:end]
         # Every difference above 15 is also in the motion mask. Only count
         # those pixels separately when the mask could exceed the 20% gate.
-        changed=cv2.compare(difference,8,cv2.CMP_GE)
+        changed=cv2.compare(difference,_MOTION_THRESHOLD,cv2.CMP_GE)
         count=cv2.countNonZero(changed)
         if count==0:
             return [],dict(warming=False,global_change=False,candidate_count=0)
+        # Exposure is always relative to the original frame area.
         limit=w*h*.2
         global_change=count>limit and bool(np.count_nonzero(difference>15)>limit)
         # Erosion distributes over intersection. If no changed pixels survive
         # the opening's erosion, neither detail scale can contribute a box.
         kernel=np.ones((2,2),np.uint8)
-        top,bottom=0,h
-        if count<=limit and changed.size>=2*_MIN_SPLIT_SAVINGS:
-            top,bottom=_erosion_rows(changed)
-        if top or bottom<h:
-            # Erosion cannot create foreground in the excluded zero rows.
-            # Keep the full mask for native coordinates and blur padding.
-            del difference
-            active=changed[top:bottom]
-            cv2.erode(active,kernel,dst=active)
-        else:
-            active=changed=cv2.erode(changed,kernel,dst=difference)
-        if not cv2.hasNonZero(active):
+        changed=cv2.erode(changed,kernel,dst=difference)
+        if not cv2.hasNonZero(changed):
             return [],dict(warming=False,global_change=global_change,candidate_count=0)
-        region=_padded_region(active,top=top)
+        region=_padded_region(changed)
         # Fine edges alone disappear with modest motion blur. A second local
         # contrast scale preserves compact soft silhouettes without treating
         # broad cloud gradients or exposure changes as objects.
@@ -180,5 +180,5 @@ class NativeMotion:
                     x+=gap
                 # Size alone cannot distinguish a cloud from a nearby bird. Keep
                 # coherent large silhouettes for classification, just like small ones.
-                boxes.append([x+left,int(y)+top,int(bw),int(bh)])
+                boxes.append([x+left,int(y)+top+offset,int(bw),int(bh)])
         return boxes,dict(warming=False,global_change=global_change,candidate_count=len(boxes))

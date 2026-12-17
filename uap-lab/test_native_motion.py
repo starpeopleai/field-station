@@ -60,6 +60,52 @@ class MotionTests(unittest.TestCase):
   np.testing.assert_array_equal(detector.background,expected)
   self.assertEqual(detector.last_pts,.02)
 
+ def test_quiet_native_frame_advances_state_without_building_a_mask(self):
+  base=np.full((545,965),100,np.uint8)
+  detector=NativeMotion()
+  detector.update(base,0)
+  frame=base+7
+  with patch.object(cv2,'compare',wraps=cv2.compare) as compare:
+   self.assertEqual(detector.update(frame,.06),([],dict(warming=False,global_change=False,candidate_count=0)))
+   compare.assert_not_called()
+  expected=base.astype(np.float32)
+  cv2.accumulateWeighted(frame,expected,.04)
+  np.testing.assert_array_equal(detector.background,expected)
+  self.assertEqual(detector.last_pts,.06)
+
+ def test_mask_trims_quiet_rows_without_changing_native_order(self):
+  base=np.full((545,965),100,np.uint8)
+  # The first band ends at row 68. The next band has an odd origin,
+  # so shifting by one row can reverse the order of these two targets.
+  for y in (69,70,536):
+   with self.subTest(y=y):
+    frame=base+7
+    frame[y:y+8,200:208]=92
+    frame[y+1:y+9,100:108]=92
+    frame.flags.writeable=False
+    local,full=NativeMotion(),NativeMotion()
+    for detector in (local,full):detector.update(base,0)
+    with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+     expected=full.update(frame,.06)
+    self.assertEqual(len(expected[0]),2)
+    with patch.object(cv2,'compare',wraps=cv2.compare) as compare:
+     self.assertEqual(local.update(frame,.06),expected)
+    self.assertLess(compare.call_args_list[0].args[0].size,frame.size//2)
+    np.testing.assert_array_equal(local.background,full.background)
+    self.assertEqual(local.last_pts,.06)
+
+ def test_cropped_exposure_uses_full_frame_area(self):
+  base=np.full((545,965),100,np.uint8)
+  for extra in (15,16):
+   with self.subTest(extra=extra):
+    frame=base.copy()
+    frame[200:309]=116  # Exactly one fifth of the full frame.
+    frame[309,0]+=extra
+    detector=NativeMotion()
+    detector.update(base,0)
+    _,status=detector.update(frame,.06)
+    self.assertEqual(status['global_change'],extra==16)
+
  def test_local_erosion_preserves_real_and_artificial_row_boundaries(self):
   base=np.full((544,961),100,np.uint8)
   # At a real top edge a one-row stripe survives erosion. At the start
