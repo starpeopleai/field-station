@@ -317,6 +317,63 @@ class MotionTests(unittest.TestCase):
   self.assertEqual(boxes,[[0,0,13,10],[472,270,18,12],[950,533,11,8]])
   self.assertEqual(status['candidate_count'],3)
 
+ def test_broad_change_labels_only_remaining_detail_in_native_order(self):
+  # The right target starts one row earlier. Shifting the pair by one
+  # row changes their native 2x2 block order. Also exercise frame clipping.
+  for y,x,expected in [
+   (120,201,[[197,117,18,18],[237,116,18,18]]),
+   (121,200,[[236,117,18,18],[196,118,18,18]]),
+   (0,0,[[0,0,15,16],[35,0,20,14]]),
+   (532,913,[[948,527,13,14],[908,529,20,12]])]:
+   with self.subTest(y=y,x=x):
+    frame=np.full((541,961),120,np.uint8)
+    base=frame.copy()
+    if y in (120,121):
+     base[33:521,41:921]=100  # Nonzero origin for the initial change region.
+    else:
+     base[:]=100
+    frame[y:y+8,x+40:x+48]=33
+    frame[y+1:y+9,x:x+8]=33
+    detector=NativeMotion()
+    detector.update(base,0)
+    with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+     boxes,status=detector.update(frame,.06)
+    self.assertEqual(boxes,expected)
+    self.assertEqual(status,dict(warming=False,global_change=True,candidate_count=2))
+    self.assertEqual(detector.last_pts,.06)
+    background=base.astype(np.float32)
+    cv2.accumulateWeighted(frame,background,.04)
+    np.testing.assert_array_equal(detector.background,background)
+    label.assert_called_once()
+    self.assertLess(label.call_args.args[0].size,frame.size//16)
+
+ def test_dense_exposure_aligns_label_width_before_checking_savings(self):
+  # Keep the original bounds for a five-column saving. Round 1795 and
+  # 1797 outwards. Rounding 1799 to 1800 saves only 121 * 1080 pixels.
+  for width,start,stop,value,count,expected_width in [
+   (1920,0,1920,50,672,1920),
+   (1920,2,1772,25,630,1796),
+   (1920,4,1774,25,630,1798),
+   (1921,6,1776,25,630,1921)]:
+   with self.subTest(width=width,start=start):
+    base=np.random.default_rng(731).integers(157,164,(1080,width),dtype=np.uint8)
+    frame=base-20
+    cv2.circle(frame,(450,330),12,50,-1)
+    for y in range(0,1080,53):
+     for x in range(start,stop,61):
+      frame[y:y+10,x:x+10]=value
+    detector,full=NativeMotion(),NativeMotion()
+    for model in (detector,full):model.update(base,0)
+    with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+     expected=full.update(frame,1001/60000)
+    with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+     boxes,status=detector.update(frame,1001/60000)
+    self.assertEqual((boxes,status),expected)
+    self.assertEqual(len(boxes),count)
+    self.assertEqual(status,dict(warming=False,global_change=True,candidate_count=count))
+    label.assert_called_once()
+    self.assertEqual(label.call_args.args[0].shape,(1080,expected_width))
+
  def test_empty_mask_keeps_exposure_trigger_and_advances_background(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)
