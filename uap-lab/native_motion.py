@@ -74,7 +74,10 @@ class NativeMotion:
         if reset:
             self.background=gray.astype(np.float32)
             return [],dict(warming=True,global_change=False)
-        difference=cv2.absdiff(gray,cv2.convertScaleAbs(self.background))
+        # The rounded background is a private uint8 buffer. Reuse it for
+        # the difference and then the eroded mask, leaving gray untouched.
+        difference=cv2.convertScaleAbs(self.background)
+        cv2.absdiff(gray,difference,dst=difference)
         # The background is updated for every real frame, never a sampled preview.
         cv2.accumulateWeighted(gray,self.background,.04)
         h,w=gray.shape;boxes=[]
@@ -89,7 +92,7 @@ class NativeMotion:
         # Erosion distributes over intersection. If no changed pixels survive
         # the opening's erosion, neither detail scale can contribute a box.
         kernel=np.ones((2,2),np.uint8)
-        changed=cv2.erode(changed,kernel)
+        changed=cv2.erode(changed,kernel,dst=difference)
         if not cv2.hasNonZero(changed):
             return [],dict(warming=False,global_change=global_change,candidate_count=0)
         region=_padded_region(changed)

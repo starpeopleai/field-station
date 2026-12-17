@@ -39,6 +39,27 @@ class MotionTests(unittest.TestCase):
   for i in range(30):
    boxes,_=detector.update(np.full((360,640),80+i*3,np.uint8),i/60)
    self.assertEqual(boxes,[])
+ def test_full_frame_difference_and_erosion_reuse_temporary_pixels(self):
+  detector=NativeMotion()
+  base=np.full((120,160),100,np.uint8)
+  detector.update(base,0)
+  frame=base.copy()
+  frame[10:18,20:28]=33
+  frame[80:88,100:108]=200
+  frame.flags.writeable=False
+  with patch.object(cv2,'absdiff',wraps=cv2.absdiff) as diff, patch.object(cv2,'erode',wraps=cv2.erode) as erode:
+   boxes,status=detector.update(frame,.02)
+  self.assertEqual(boxes,[[20,10,10,10],[100,80,10,10]])
+  self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=2))
+  # The first calls process the whole frame, before local detail filtering.
+  scratch=diff.call_args_list[0].args[1]
+  self.assertIs(diff.call_args_list[0].kwargs.get('dst'),scratch)
+  self.assertIs(erode.call_args_list[0].kwargs.get('dst'),scratch)
+  expected=base.astype(np.float32)
+  cv2.accumulateWeighted(frame,expected,.04)
+  np.testing.assert_array_equal(detector.background,expected)
+  self.assertEqual(detector.last_pts,.02)
+
  def test_subthreshold_frame_skips_erosion_but_advances_background_and_time(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)
