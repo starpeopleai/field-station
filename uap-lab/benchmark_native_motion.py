@@ -48,6 +48,8 @@ def benchmark(baseline):
     random.Random(731).shuffle(order)
     for scene, offsets in [('single', [(0, 0)]), ('nearby', [(0, 0), (65, 0)]),
                            ('spread', [(0, 0), (1100, 500)]),
+                           ('spread_three', [(-325, -210), (150, 540), (1090, 50)]),
+                           ('spread_four', [(-325, -210), (150, 540), (890, 580), (1210, -90)]),
                            ('interleaved', [(0, 0), (1100, 100), (50, 500)]),
                            ('quiet', []),
                            ('exposure', []), ('exposure_target', [(0, 0)]),

@@ -320,6 +320,29 @@ class MotionTests(unittest.TestCase):
     self.assertEqual(status,dict(warming=False,global_change=False,candidate_count=3))
     self.assertLess(sum(call.args[0].size for call in blur.call_args_list),base.size)
 
+ def test_spread_targets_limit_detail_blurs_inside_both_halves(self):
+  base=np.full((1080,1920),100,np.uint8)
+  # This patch disappears into a flat field and must be filtered out.
+  base[70:90,1800:1820]=80
+  # Each half spans most rows. The lower targets can share a native
+  # label block row even though the right one starts a pixel earlier.
+  for y in (900,901):
+   with self.subTest(y=y):
+    frame=np.full_like(base,100)
+    for x,top in [(0,0),(500,y+1),(1400,y),(1912,100)]:
+     frame[top:top+8,x:x+8]=33
+    frame.flags.writeable=False
+    local,full=NativeMotion(),NativeMotion()
+    for detector in (local,full):detector.update(base,0)
+    with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+     expected=full.update(frame,.06)
+    self.assertEqual(len(expected[0]),4)
+    with patch.object(cv2,'GaussianBlur',wraps=cv2.GaussianBlur) as blur:
+     self.assertEqual(local.update(frame,.06),expected)
+    self.assertLess(sum(call.args[0].size for call in blur.call_args_list),frame.size//16)
+    np.testing.assert_array_equal(local.background,full.background)
+    self.assertEqual(local.last_pts,.06)
+
  def test_separate_label_passes_keep_top_to_bottom_order_and_clipped_boxes(self):
   base=np.full((541,961),100,np.uint8)
   frame=base.copy()

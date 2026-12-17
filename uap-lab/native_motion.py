@@ -152,7 +152,12 @@ class NativeMotion:
         # contrast scale preserves compact soft silhouettes without treating
         # broad cloud gradients or exposure changes as objects.
         parts=_detail_regions(changed,region)
-        for part in parts:
+        # Each half may still span distant targets. Split once more for
+        # the blurs only, keeping the original regions for label ordering.
+        details=parts
+        if len(parts)==2:
+            details=_detail_regions(changed,parts[0])+_detail_regions(changed,parts[1])
+        for part in details:
             _filter_detail(gray[part],changed[part],kernel)
         # Both dilations together expand foreground by at most two pixels,
         # well inside the blur padding except at the actual frame edges.
