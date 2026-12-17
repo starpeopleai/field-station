@@ -3,6 +3,32 @@ from pathlib import Path
 import numpy as np
 from recognition_store import RecognitionStore
 class StoreTests(unittest.TestCase):
+ def test_idle_writer_releases_durable_background_before_next_command(self):
+  import weakref
+  from contextlib import closing
+  from unittest.mock import patch
+  from recognition_store import AsyncRecognitionStore
+  snapshots=[]
+  commit=RecognitionStore.commit
+  def record_snapshot(store,state,background):
+   snapshots.append(weakref.ref(background))
+   commit(store,state,background)
+  with tempfile.TemporaryDirectory() as root:
+   path=Path(root)/'results.sqlite'
+   pixels=np.arange(24,dtype=np.float32).reshape(4,6)
+   state=dict(last_sequence=7,last_pts=7/60)
+   with patch.object(RecognitionStore,'commit',record_snapshot),closing(AsyncRecognitionStore(path)) as writer:
+    writer.load()
+    writer.add('run',dict(sequence=7,pts_seconds=7/60,received_epoch=10,observations=[]),'model')
+    self.assertEqual(writer.commit(state,pixels).result(timeout=5),state)
+    writer.pending.join()
+    self.assertEqual(writer.last_committed,state)
+    self.assertIsNone(snapshots[0]())
+   with closing(RecognitionStore(path)) as recovered:
+    saved,background=recovered.load()
+    self.assertEqual((saved['last_sequence'],saved['last_pts']),(7,7/60))
+    np.testing.assert_array_equal(background,pixels)
+
  def test_checkpoint_reuses_contiguous_pixels_and_preserves_c_order(self):
   import zlib
   from unittest.mock import patch
