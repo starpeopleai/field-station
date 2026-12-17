@@ -47,16 +47,22 @@ def shape_measurement(image, box):
              and q['bottom']>box['top']-t and q['top']<box['bottom']-t]
     if not regions:return dict(label='unresolved',reason='No separable silhouette',contrast_threshold=threshold)
     q=regions[0];part=mask[q['top']:q['bottom'],q['left']:q['right']]
-    # Flood only this connected component; other components can share its bounds.
-    seen=np.zeros_like(part);ys,xs=np.nonzero(part)
+    ys,xs=np.nonzero(part)
     if not len(xs):return dict(label='unresolved',reason='No silhouette')
-    stack=[(int(ys[0]),int(xs[0]))]
-    while stack:
-        y,x=stack.pop()
-        if y<0 or x<0 or y>=part.shape[0] or x>=part.shape[1] or seen[y,x] or not part[y,x]:continue
-        seen[y,x]=True
-        stack.extend((y+dy,x+dx) for dy in (-1,0,1) for dx in (-1,0,1) if dy or dx)
-    ys,xs=np.nonzero(seen);area=len(xs);bw=q['right']-q['left'];bh=q['bottom']-q['top']
+    # The bounds contain the whole component counted by changed_regions.
+    # Only extra foreground pixels require a flood from the original seed.
+    if len(xs)==q['pixels']:
+        seen=part
+    else:
+        seen=np.zeros_like(part)
+        stack=[(int(ys[0]),int(xs[0]))]
+        while stack:
+            y,x=stack.pop()
+            if y<0 or x<0 or y>=part.shape[0] or x>=part.shape[1] or seen[y,x] or not part[y,x]:continue
+            seen[y,x]=True
+            stack.extend((y+dy,x+dx) for dy in (-1,0,1) for dx in (-1,0,1) if dy or dx)
+        ys,xs=np.nonzero(seen)
+    area=len(xs);bw=q['right']-q['left'];bh=q['bottom']-q['top']
     metrics=dict(area_pixels=area,width_pixels=bw,height_pixels=bh,contrast_threshold=round(threshold,2))
     if min(bw,bh)<8 or area<40:return dict(label='too_small',reason='Insufficient native silhouette detail',**metrics)
     pad=np.pad(seen.astype(np.int8),1)
