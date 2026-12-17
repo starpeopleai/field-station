@@ -42,6 +42,27 @@ class QueueTests(unittest.TestCase):
   label_queue.label(self.data,dict(id=first['items'][0]['id'],label='anomalous',request_id='a'*32))
   next_page=label_queue.listing(self.data,before=first['next_cursor'],limit=1)
   self.assertEqual(next_page['items'][0]['id'],f'{2:032x}')
+ def test_queue_reads_each_candidate_file_once_per_request(self):
+  hidden,visible,expired=[self.root/'notifications/outbox'/f'{i:032x}' for i in (1,2,3)]
+  def set_review_only(target,value):
+   path=target/'event.json'
+   event=json.loads(path.read_text())
+   event['review_only']=value
+   path.write_text(json.dumps(event))
+  for target in (hidden,visible):
+   (target/'delivery.json').write_text('{"state":"suppressed"}')
+   set_review_only(target,target==visible)
+  (expired/'delivery.json').write_text('{"state":"expired"}')
+  with unittest.mock.patch.object(label_queue,'read',wraps=label_queue.read) as read:
+   page=label_queue.listing(self.data)
+  self.assertEqual([row['id'] for row in page['items']],[visible.name])
+  paths=[call.args[0] for call in read.call_args_list]
+  for target in (hidden,visible,expired):
+   self.assertEqual(paths.count(target/'delivery.json'),1)
+   self.assertEqual(paths.count(target/'event.json'),0 if target==expired else 1)
+  (visible/'delivery.json').write_text('{"state":"cancelled"}')
+  set_review_only(hidden,True)
+  self.assertEqual([row['id'] for row in label_queue.listing(self.data)['items']],[hidden.name])
  def test_retired_structures_cannot_be_selected_or_saved(self):
   choices=set(label_queue.listing(self.data)['labels'])
   self.assertFalse({'house','antenna','telephone_pole','background'}&choices)

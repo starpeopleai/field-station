@@ -30,6 +30,23 @@ def image_path(data,key,full=False):
    return recovered
  raise ValueError('Detection image unavailable')
 
+def _detection_row(root,key,release,include_obsolete,cleared_before):
+ """Use the same event for the suppression check and the displayed row."""
+ target=root/key
+ if read(target/'label-queue-dismissed.json',{}).get('dismissed'):return None
+ state=read(target/'delivery.json',{}).get('state')
+ if state in ('cancelled','expired'):return None
+ e=read(target/'event.json',{})
+ if state=='suppressed' and not e.get('review_only'):return None
+ obsolete=(release.get('state')=='deployed' and release.get('health_verified')
+           and e.get('model')!=release.get('version') and e.get('created_epoch',float('inf'))<=release['deployed_epoch']
+           and (release.get('clear_candidate_backlog') or time.time()-e.get('created_epoch',time.time())>=48*3600))
+ name=e.get('native_crop','native-object.png')
+ if (include_obsolete or not obsolete) and e.get('created_epoch',0)>cleared_before and name in ('native-object.png','object.png') and (target/name).is_file():
+  return dict(kind='detection',id=key,created=float(e.get('created_epoch',0)),suggested_label=e.get('classification','unknown'),
+              image_url='/api/label-queue/image?id='+key,frame_url='/api/label-queue/image?full=1&id='+key,review_url='/email-review?id='+key)
+ return None
+
 def detections(data,before='',limit=100,include_obsolete=False):
  data=Path(data);limit=max(1,min(100,int(limit)));reviewed=set()
  manifest=data/'email-reviews/training-manifest.json';examples=data/'email-reviews/examples'
@@ -59,13 +76,9 @@ def detections(data,before='',limit=100,include_obsolete=False):
  entries=ordered(root,boundary,limit=scan_limit+1)
  rows=[];cursor=None
  for scanned,(stamp,key) in enumerate(entries,1):
-  path=root/key/'event.json'
-  if key not in reviewed and not read(path.parent/'label-queue-dismissed.json',{}).get('dismissed') and read(path.parent/'delivery.json',{}).get('state') not in ('cancelled','expired') and (read(path.parent/'delivery.json',{}).get('state')!='suppressed' or read(path,{}).get('review_only')):
-   e=read(path,{})
-   obsolete=release.get('state')=='deployed' and release.get('health_verified') and e.get('model')!=release.get('version') and e.get('created_epoch',float('inf'))<=release['deployed_epoch'] and (release.get('clear_candidate_backlog') or time.time()-e.get('created_epoch',time.time())>=48*3600)
-   name=e.get('native_crop','native-object.png')
-   if (include_obsolete or not obsolete) and e.get('created_epoch',0)>cleared_before and name in ('native-object.png','object.png') and (path.parent/name).is_file():
-    rows.append(dict(kind='detection',id=key,created=float(e.get('created_epoch',0)),suggested_label=e.get('classification','unknown'),image_url='/api/label-queue/image?id='+key,frame_url='/api/label-queue/image?full=1&id='+key,review_url='/email-review?id='+key))
+  if key not in reviewed:
+   row=_detection_row(root,key,release,include_obsolete,cleared_before)
+   if row is not None:rows.append(row)
   if len(rows)>=limit or scanned>=scan_limit:
    if scanned<len(entries):cursor=f'{stamp}~{key}'
    break
