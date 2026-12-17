@@ -27,7 +27,9 @@ def benchmark(baseline):
     base = np.random.default_rng(731).integers(157, 164, (1080, 1920), dtype=np.uint8)
     versions = {'baseline': baseline, 'current': NativeMotion}
     for scene, offsets in [('single', [(0, 0)]), ('nearby', [(0, 0), (65, 0)]),
-                           ('spread', [(0, 0), (1100, 500)]), ('quiet', []),
+                           ('spread', [(0, 0), (1100, 500)]),
+                           ('interleaved', [(0, 0), (1100, 100), (50, 500)]),
+                           ('quiet', []),
                            ('exposure', [])]:
         frames = list(sequence(base, offsets, exposure=scene == 'exposure'))
         before, after = baseline(), NativeMotion()

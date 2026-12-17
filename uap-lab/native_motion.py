@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 
-# A second pair of blurs adds overhead. Require a substantial pixel saving.
+# Extra blurs or copying a mask require a substantial pixel saving.
 _MIN_SPLIT_SAVINGS = 128 * 1024
 
 
@@ -53,6 +53,17 @@ def _label_regions(parts, region):
     return (region,)
 
 
+def _compact_columns(mask, parts, left):
+    # Both padded regions retain their dilation margins. Remove an even
+    # number of empty columns to keep the right group on the same 2x2 grid.
+    first, second = parts
+    gap = (second[1].start - first[1].stop) & ~1
+    if gap * mask.shape[0] < _MIN_SPLIT_SAVINGS:
+        return mask, 0, 0
+    cut = first[1].stop - left
+    return cv2.hconcat([mask[:, :cut], mask[:, cut+gap:]]), cut, gap
+
+
 class NativeMotion:
     def __init__(self):
         self.background=None;self.last_pts=None
@@ -99,17 +110,24 @@ class NativeMotion:
         # OpenCV labels 8-connected components in 2x2 blocks. Round the
         # origin out to the native block grid so nearby objects retain
         # full-frame label order. Any extra row or column is already zero.
-        for rows,cols in _label_regions(parts,region):
+        regions=_label_regions(parts,region)
+        for rows,cols in regions:
             top,left=rows.start & ~1,cols.start & ~1
             mask=changed[top:rows.stop,left:cols.stop]
             # A uniform exposure change can still trigger capture without boxes.
             if not cv2.hasNonZero(mask):
                 continue
+            cut=gap=0
+            if len(parts)==2 and len(regions)==1:
+                mask,cut,gap=_compact_columns(mask,parts,left)
             mask=cv2.dilate(mask,kernel)
             mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
             for x,y,bw,bh,area in cv2.connectedComponentsWithStats(mask,8)[2][1:]:
                 if area<6 or min(bw,bh)<3:continue
+                x=int(x)
+                if gap and x>=cut:
+                    x+=gap
                 # Size alone cannot distinguish a cloud from a nearby bird. Keep
                 # coherent large silhouettes for classification, just like small ones.
-                boxes.append([int(x)+left,int(y)+top,int(bw),int(bh)])
+                boxes.append([x+left,int(y)+top,int(bw),int(bh)])
         return boxes,dict(warming=False,global_change=global_change,candidate_count=len(boxes))

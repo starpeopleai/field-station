@@ -233,6 +233,27 @@ class MotionTests(unittest.TestCase):
   boxes,_=detector.update(frame,.02)
   self.assertEqual(boxes,[[10,10,10,10],[900,270,10,10],[10,500,10,10]])
 
+ def test_interleaved_groups_skip_empty_columns_in_one_label_pass(self):
+  base=np.full((541,961),100,np.uint8)
+  # Vary the gap parity. The right-hand target starts one row above
+  # a left-hand one, and the final box touches both image boundaries.
+  for x in (860,861):
+   with self.subTest(x=x):
+    frame=base.copy()
+    for y,left in [(10,11),(200,x),(201,33),(340,21),(533,953)]:
+     frame[y:y+8,left:left+8]=33
+    local,full=NativeMotion(),NativeMotion()
+    for detector in (local,full):detector.update(base,0)
+    with patch('native_motion._detail_regions',side_effect=lambda changed,region:(region,)):
+     expected=full.update(frame,.06)
+    self.assertEqual(len(expected[0]),5)
+    with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+     self.assertEqual(local.update(frame,.06),expected)
+     label.assert_called_once()
+     self.assertLess(label.call_args.args[0].size,frame.size//4)
+    self.assertEqual(local.last_pts,.06)
+    np.testing.assert_array_equal(local.background,full.background)
+
  def test_object_crossing_split_keeps_one_box(self):
   base=np.full((541,961),100,np.uint8)
   frame=base.copy()
