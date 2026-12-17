@@ -42,6 +42,19 @@ def _detail_regions(changed, region):
     return first, second
 
 
+def _filter_detail(local, pixels, kernel):
+    # Both blurs are private buffers. Reuse them through edge erosion and
+    # release them before labeling, even when the region fills the frame.
+    fine = cv2.GaussianBlur(local, (5, 5), 1)
+    cv2.absdiff(local, fine, dst=fine)
+    soft = cv2.GaussianBlur(local, (15, 15), 3)
+    cv2.absdiff(local, soft, dst=soft)
+    cv2.max(fine, soft, dst=fine)
+    cv2.compare(fine, 5, cv2.CMP_GE, dst=fine)
+    cv2.erode(fine, kernel, dst=soft)
+    cv2.bitwise_and(pixels, soft, dst=pixels)
+
+
 def _label_regions(parts, region):
     # Disjoint padded row ranges keep the dilated components separate
     # and let us concatenate labels in native scan order. Side-by-side
@@ -101,13 +114,7 @@ class NativeMotion:
         # broad cloud gradients or exposure changes as objects.
         parts=_detail_regions(changed,region)
         for part in parts:
-            local=gray[part]
-            fine_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(5,5),1))
-            soft_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(15,15),3))
-            detail=cv2.max(fine_detail,soft_detail)
-            edges=cv2.erode(cv2.compare(detail,5,cv2.CMP_GE),kernel)
-            pixels=changed[part]
-            cv2.bitwise_and(pixels,edges,dst=pixels)
+            _filter_detail(gray[part],changed[part],kernel)
         # Both dilations together expand foreground by at most two pixels,
         # well inside the blur padding except at the actual frame edges.
         # OpenCV labels 8-connected components in 2x2 blocks. Round the
