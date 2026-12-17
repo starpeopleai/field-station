@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 import lab
+from recognition import journal_codec
 from recognition_queue import local_summary
 class LocalQueueTests(unittest.TestCase):
  def setUp(self):
@@ -69,3 +70,18 @@ class LocalQueueTests(unittest.TestCase):
    db.execute('UPDATE frames SET observations=? WHERE sequence=6',(encode_observations(json.dumps(rows)),))
   with patch('recognition_review.mapping',return_value=self.origin):r=local_summary(self.meta)
   self.assertEqual(r['processed_frames'],60);self.assertEqual(r['suggested_label_counts'],{'unknown':1,'anomalous':100})
+
+ @unittest.skipIf(journal_codec.orjson is None,'optional orjson unavailable')
+ def test_label_summary_uses_fast_parser_for_compressed_and_text_frames(self):
+  rows=[dict(suggested_label=label,shape_descriptor=[.125]*64)
+        for label in ('not_anomalous','anomalous','not_anomalous')]
+  payload=journal_codec.encode_observations(json.dumps(rows))
+  self.assertIsInstance(payload,bytes)
+  with closing(sqlite3.connect(self.data/'recognition/results.sqlite')) as db,db:
+   db.execute('UPDATE frames SET observations=? WHERE sequence=6',(payload,))
+  with patch('recognition_review.mapping',return_value=self.origin),patch.object(journal_codec,'json',wraps=json) as parser:
+   result=local_summary(self.meta)
+   parser.loads.assert_not_called()
+  self.assertEqual(list(result['suggested_label_counts'].items()),[('unknown',1),('not_anomalous',2),('anomalous',1)])
+  self.assertEqual(result['suggested_objects'],4)
+  self.assertEqual((result['recognition_first_sequence'],result['recognition_last_sequence']),(0,59))

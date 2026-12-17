@@ -2,10 +2,24 @@ import json,sqlite3,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import journal_codec
-from journal_codec import count_observations,encode_observations,decode_observations
+from journal_codec import count_observations,encode_observations,decode_observations,suggested_labels
 from recognition_store import RecognitionStore
 
 class CodecTests(unittest.TestCase):
+ def test_label_order_and_errors_match_full_decoding_with_or_without_orjson(self):
+  rows=[dict(suggested_label=label,shape_descriptor=[.12345]*64,scores={'suggested_label':.9})
+        for label in ('unknown','café','unknown','a"b')]
+  raw=json.dumps(rows)
+  for parser in (journal_codec.orjson,None):
+   with patch.object(journal_codec,'orjson',parser):
+    for value in ('[]',b'[ ]',raw,encode_observations(raw),'[{"suggested_label":"bird","score":NaN}]',
+                  json.dumps([dict(suggested_label=2**80+1)])):
+     self.assertEqual(suggested_labels(value),[row['suggested_label'] for row in decode_observations(value)])
+    with self.assertRaises(KeyError):
+     suggested_labels('[{"scores":{"suggested_label":0.9}}]')
+    with self.assertRaises(json.JSONDecodeError):
+     suggested_labels('[]x')
+
  @unittest.skipIf(journal_codec.orjson is None,'optional orjson unavailable')
  def test_off_page_counts_avoid_standard_json_for_compressed_frames(self):
   payload=encode_observations(json.dumps([dict(shape_descriptor=[.125]*64)]*5))

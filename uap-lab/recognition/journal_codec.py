@@ -24,14 +24,29 @@ def decode_observations(raw):
         return []
     return json.loads(_payload(raw))
 
-def count_observations(raw):
-    """Use orjson only for counts so review scores keep their original decoding."""
-    if raw == '[]':
-        return 0
-    data = _payload(raw)
+def _summary_rows(data):
+    """Only counts and label strings use this parser. Review scores keep json.loads."""
     if orjson is not None:
         try:
-            return len(orjson.loads(data))
+            return orjson.loads(data)
         except orjson.JSONDecodeError:
             pass  # Legacy JSON can contain values such as NaN.
-    return len(json.loads(data))
+    return json.loads(data)
+
+def count_observations(raw):
+    if raw == '[]':
+        return 0
+    return len(_summary_rows(_payload(raw)))
+
+def suggested_labels(raw):
+    labels = []
+    if raw == '[]':
+        return labels
+    data = _payload(raw)
+    for row in _summary_rows(data):
+        label = row['suggested_label']
+        if not isinstance(label, str):
+            # Preserve the standard decoder's numeric precision for nonstandard labels.
+            return [r['suggested_label'] for r in json.loads(data)]
+        labels.append(label)
+    return labels
