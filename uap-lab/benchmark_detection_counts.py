@@ -51,6 +51,33 @@ def full_listing_count(data, station):
     return manual_recordings.listing(data, station, limit=1)['total']
 
 
+def benchmark_manual_pages(baseline):
+    """Compare the 100-card manual recordings view against a supplied base module."""
+    versions = {'baseline': baseline, 'current': manual_recordings}
+    for count in (25, 500):
+        with tempfile.TemporaryDirectory() as tmp:
+            station = Path(tmp)
+            data = fixture(station, count, detections=0)
+            expected = baseline.listing(data, station)
+            assert expected['total'] == count and len(expected['items']) == min(100, count)
+            samples = {name: [] for name in versions}
+            for trial in range(22):
+                for name in (versions if trial % 2 == 0 else reversed(versions)):
+                    wall, cpu = perf_counter_ns(), process_time_ns()
+                    result = versions[name].listing(data, station)
+                    elapsed = (perf_counter_ns()-wall)/1e6, (process_time_ns()-cpu)/1e6
+                    assert result == expected
+                    if trial >= 2:
+                        samples[name].append(elapsed)
+            for name, module in versions.items():
+                with patch.object(module, 'read', wraps=module.read) as read:
+                    assert module.listing(data, station) == expected
+                    print(f'{count} recordings, {name}, {read.call_count} manual inventory JSON reads/page')
+                for unit, times in zip(('wall', 'CPU'), zip(*samples[name])):
+                    print(f'{count} recordings, {name}, {unit} ms/page '
+                          f'{median(times):.3f} ({min(times):.3f}–{max(times):.3f})')
+
+
 def benchmark_views(baseline=None):
     """Time the default review page with a warm cache and current human labels."""
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CAPTURE_STATION_ROOT=tmp, XDG_RUNTIME_DIR=''):
