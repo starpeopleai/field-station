@@ -12,6 +12,49 @@ class LibraryTests(QueueTests):
    e=json.loads(p.read_text());e['classification']='anomalous' if e['sequence']==1 else 'not_anomalous';e['review_only']=e['sequence']!=1;p.write_text(json.dumps(e))
   self.gallery=patch('labeled_frames.listing',return_value={'items':[]});self.gallery_mock=self.gallery.start()
  def tearDown(self):self.gallery.stop();library.invalidate();super().tearDown()
+ def test_batch_scans_cache_once_and_updates_only_saved_rows(self):
+  class Rows(list):
+   scans=0
+   def __iter__(self):
+    self.scans+=1
+    return super().__iter__()
+  items=[dict(id=f'{i:032x}',label='not_anomalous',request_id=f'{i+20:032x}') for i in (3,2,1)]
+  rows=Rows(dict(id=item['id'],created=i,label='anomalous',human_reviewed=False) for i,item in enumerate(items))
+  rows.append(rows[0].copy())
+  rows.append(dict(id=[],human_reviewed=False))  # Unrelated malformed cache entry.
+  library._CACHE[str(self.data)]=(time.monotonic(),rows)
+  (self.root/'notifications/outbox'/items[1]['id']/'native-object.png').write_bytes(b'corrupt')
+  result=library.label_batch(self.data,dict(items=items))['results']
+  self.assertEqual([r['request_id'] for r in result],[item['request_id'] for item in items])
+  self.assertEqual([r['saved'] for r in result],[True,False,True])
+  self.assertEqual(rows.scans,1)
+  for index in (0,2,3):
+   self.assertTrue(rows[index]['human_reviewed'])
+   self.assertEqual(rows[index]['label'],'not_anomalous')
+  self.assertFalse(rows[1]['human_reviewed'])
+  self.assertFalse(rows[4]['human_reviewed'])
+  self.assertEqual(rows[1]['label'],'anomalous')
+  self.assertNotIn(items[1]['id'],library._OVERRIDES)
+
+ def test_batch_follows_replaced_cache_between_saves(self):
+  import label_queue
+  items=[dict(id=f'{i:032x}',label='not_anomalous',request_id=f'{i+20:032x}') for i in (1,2,3)]
+  old=[dict(id=item['id'],human_reviewed=False) for item in items]
+  new=[row.copy() for row in old]
+  library._CACHE[str(self.data)]=(0,old)
+  save=label_queue.label
+  def replace(data,body):
+   if body['id']==items[1]['id']:
+    self.assertTrue(old[0]['human_reviewed'])
+    library.invalidate()
+    library._CACHE[str(data)]=(0,new)
+   return save(data,body)
+  with patch.object(label_queue,'label',side_effect=replace):
+   result=library.label_batch(self.data,dict(items=items))
+  self.assertTrue(all(r['saved'] for r in result['results']))
+  self.assertEqual([r['human_reviewed'] for r in old],[True,False,False])
+  self.assertEqual([r['human_reviewed'] for r in new],[False,True,True])
+
  def test_batch_persists_positive_and_negative_and_retries_without_duplication(self):
   from email_review import event_reviews,annotation_revision
   items=[dict(id=f'{i:032x}',label='anomalous' if i==1 else 'not_anomalous',request_id=f'{i+20:032x}') for i in (1,2)]
