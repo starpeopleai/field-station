@@ -1,4 +1,4 @@
-"""Compare suggestion pagination by observation decoder or metadata reader."""
+"""Compare suggestion pagination by decoder, metadata reader or page implementation."""
 import json
 import os
 import sqlite3
@@ -20,7 +20,7 @@ def parse_all(raw):
     return json.loads(raw)
 
 
-def benchmark(lab, count, interval, baseline_read=None, *, escaped=False):
+def benchmark(lab, count, interval, baseline_read=None, *, escaped=False, baseline_proposals=None):
     vid = 'b'*32
     folder = lab.video_path(vid)
     folder.mkdir(parents=True)
@@ -45,17 +45,22 @@ def benchmark(lab, count, interval, baseline_read=None, *, escaped=False):
                        (('run-a', i, f['pts_seconds'], 1000+f['time'], 'v', blob if i%interval == 0 else '[]')
                         for i, f in enumerate(frames)))
 
-    versions = {'parse_all': (lab.read, parse_all), 'decode_observations': (lab.read, decode_observations)}
-    if baseline_read is not None:
-        versions = {'baseline': (baseline_read, decode_observations), 'current': (lab.read, decode_observations)}
+    current = (lab.read, decode_observations, recognition_review.proposals)
+    if baseline_read is not None or baseline_proposals is not None:
+        baseline = (baseline_read or lab.read, decode_observations, baseline_proposals or recognition_review.proposals)
+        versions = {'baseline': baseline, 'current': current}
+    else:
+        versions = {'parse_all': (lab.read, parse_all, recognition_review.proposals), 'decode_observations': current}
     samples = {name: [] for name in versions}
     expected = None
     for trial in range(10):
         for name in (versions if trial%2 == 0 else reversed(versions)):
-            reader, decoder = versions[name]
-            with patch.object(lab, 'read', reader), patch.object(recognition_review, 'decode_observations', decoder):
+            reader, decoder, proposals = versions[name]
+            counter = (lambda raw: len(parse_all(raw))) if decoder is parse_all else recognition_review.count_observations
+            with patch.object(lab, 'read', reader), patch.object(recognition_review, 'decode_observations', decoder), \
+                    patch.object(recognition_review, 'count_observations', counter):
                 start, cpu = perf_counter(), process_time()
-                page = recognition_review.proposals(vid, after=99)
+                page = proposals(vid, after=99)
                 elapsed = (perf_counter()-start)*1000, (process_time()-cpu)*1000
             if expected is None:
                 expected = page
@@ -71,12 +76,12 @@ def benchmark(lab, count, interval, baseline_read=None, *, escaped=False):
                   f'{median(values):.2f} ({min(values):.2f}–{max(values):.2f})')
 
 
-def main(baseline_read=None):
+def main(baseline_read=None, *, baseline_proposals=None):
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, UAP_LAB_DATA=tmp):
         import lab
         for count, interval in ((36000, 120), (3600, 1)):
             with patch.object(lab, 'DATA', Path(tmp)/str(interval)):
-                benchmark(lab, count, interval, baseline_read)
+                benchmark(lab, count, interval, baseline_read, baseline_proposals=baseline_proposals)
         if baseline_read is not None:
             with patch.object(lab, 'DATA', Path(tmp)/'escaped'):
                 benchmark(lab, 36000, 120, baseline_read, escaped=True)
