@@ -36,6 +36,33 @@ class LibraryTests(QueueTests):
   self.assertEqual(rows[1]['label'],'anomalous')
   self.assertNotIn(items[1]['id'],library._OVERRIDES)
 
+ def test_batch_confirms_and_updates_valid_rows_while_malformed_cache_refreshes(self):
+  import threading
+  items=[dict(id=f'{i:032x}',label=label,request_id=f'{i+20:032x}')
+         for i,label in [(1,'not_anomalous'),(2,'anomalous')]]
+  rows=[dict(id=items[0]['id'],kind='detection',created=1,human_reviewed=False,label='anomalous'),
+        dict(id=items[1]['id'],kind='detection',created=2,human_reviewed=False,label='not_anomalous')]
+  malformed=[dict(kind='detection'),None,dict(id=[])]
+  path=self.data/'object-library-cache.json'
+  library.write_library_cache(path,rows+malformed)
+  # Keep the persisted snapshot active until after both the save and retry.
+  with patch.object(library,'cache_path',return_value=path),patch.dict(library._BUILDING,{str(self.data):threading.Event()}):
+   cached,_,_=library.refresh(self.data)
+   result=library.label_batch(self.data,dict(items=items))
+   updated=[dict(row,label=item['label'],human_reviewed=True) for row,item in zip(rows,items)]
+   self.assertEqual(cached[1],updated+malformed)
+   self.assertEqual(result['results'],[dict(item,saved=True) for item in items])
+   self.assertEqual(library.label_batch(self.data,dict(items=items)),result)
+   self.assertEqual(len(list((self.data/'email-reviews/history').glob('*.json'))),2)
+
+ def test_single_save_skips_malformed_rows_before_match(self):
+  item=dict(id=f'{1:032x}',label='not_anomalous',request_id='a'*32)
+  row=dict(id=item['id'],label='anomalous',human_reviewed=False)
+  library._CACHE[str(self.data)]=(-1,[None,{},row])
+  result=library.label_batch(self.data,dict(items=[item]))
+  self.assertEqual(result['results'],[dict(item,saved=True)])
+  self.assertEqual(row,dict(id=item['id'],label=item['label'],human_reviewed=True))
+
  def test_batch_follows_replaced_cache_between_saves(self):
   import label_queue
   items=[dict(id=f'{i:032x}',label='not_anomalous',request_id=f'{i+20:032x}') for i in (1,2,3)]

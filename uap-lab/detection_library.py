@@ -37,7 +37,9 @@ class _BatchRows:
   # including successive partial publications with the same timestamp.
   cached=self.matches.get(name)
   if cached is None or cached[0] is not rows:
-   matches=[row for row in rows if isinstance(row['id'],str) and row['id'] in self.keys]
+   # A persisted snapshot may contain malformed rows while refresh is in progress.
+   matches=[row for row in rows if isinstance(row,dict)
+            and isinstance(row.get('id'),str) and row['id'] in self.keys]
    cached=(rows,matches)
    self.matches[name]=cached
   return cached[1]
@@ -48,7 +50,9 @@ def reviewed(key,category,batch_rows=None):
   for name,(stamp,rows) in _CACHE.items():
    if batch_rows is not None:rows=batch_rows.candidates(name,rows)
    for row in rows:
-    if row['id']==key:row.update(label=category,human_reviewed=True)
+    try:row_id=row['id']
+    except (KeyError,TypeError):continue  # Single saves scan the unfiltered snapshot.
+    if row_id==key:row.update(label=category,human_reviewed=True)
 
 def refresh(data,wait=False):
  name=str(data)
