@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 import threading
 import numpy as np
@@ -11,6 +11,19 @@ from object_analysis import shape_measurement,decide_object,ObjectAnalysis
 from boxed_frames import sync_boxed
 
 class AnalysisTests(TestCase):
+    def test_shape_limits_rgb_conversion_and_matches_full_frame_grayscale(self):
+        im=Image.new('RGB',(160,120),(65,100,140))
+        ImageDraw.Draw(im).ellipse((4,5,27,22),fill=(220,185,60))
+        gray=im.convert('L')
+        # Padding clips at the top left. The second crop covers exactly a quarter frame.
+        for right,bottom,full_frame in [(28,23,False),(70,50,False),(71,50,True)]:
+            with self.subTest(right=right,bottom=bottom):
+                box=dict(left=2,top=3,right=right,bottom=bottom)
+                with patch.object(im,'convert',wraps=im.convert) as convert:
+                    result=shape_measurement(im,box)
+                self.assertEqual(result,shape_measurement(gray,box))
+                self.assertEqual(convert.called,full_frame)
+
     def test_shape_single_frame_circle_elongation_and_small(self):
         im=Image.new('L',(160,160),50);ImageDraw.Draw(im).ellipse((50,50,90,90),fill=220)
         circle=shape_measurement(im,dict(left=48,top=48,right=93,bottom=93))
