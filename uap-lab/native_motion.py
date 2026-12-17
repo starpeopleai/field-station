@@ -122,11 +122,16 @@ class NativeMotion:
         # full-frame label order. Any extra row or column is already zero.
         regions=_label_regions(parts,region)
         for rows,cols in regions:
+            # A broad exposure change may leave only a few compact edges.
+            # Tighten large masks before dilation. Split masks still need
+            # their original bounds for the column offsets below.
+            pixels=changed[rows,cols]
+            if not cv2.hasNonZero(pixels):
+                continue
+            if len(parts)==1 and pixels.size>=_MIN_SPLIT_SAVINGS:
+                rows,cols=_padded_region(pixels,cols.start,rows.start)
             top,left=rows.start & ~1,cols.start & ~1
             mask=changed[top:rows.stop,left:cols.stop]
-            # A uniform exposure change can still trigger capture without boxes.
-            if not cv2.hasNonZero(mask):
-                continue
             cut=gap=0
             if len(parts)==2 and len(regions)==1:
                 mask,cut,gap=_compact_columns(mask,parts,left)
