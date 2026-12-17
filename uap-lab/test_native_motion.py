@@ -414,6 +414,34 @@ class MotionTests(unittest.TestCase):
     self.assertEqual(local.last_pts,.06)
     np.testing.assert_array_equal(local.background,full.background)
 
+ def test_split_bands_crop_sparse_detail_before_labeling(self):
+  base=np.full((1080,1920),120,np.uint8)
+  for delta,targets,limit in [(20,(),230400),
+                              (12,((450,440),(450,640)),12450),
+                              (12,((20,640),(1900,640)),100000)]:
+   # Transposing puts both bands in one label pass. The last crop is
+   # tall enough for compaction but lies entirely beyond the gap.
+   for transpose in (False,True):
+    with self.subTest(delta=delta,targets=targets,transpose=transpose):
+     initial=base.T.copy() if transpose else base
+     local,full=NativeMotion(),NativeMotion()
+     for detector in (local,full):detector.update(initial,0)
+     for i,change in enumerate((-delta,delta)):
+      frame=base.copy()
+      frame[:490]=frame[-490:]=120+change
+      for x,y in targets:cv2.circle(frame,(x+3*i,y),12,50,-1)
+      if transpose:frame=frame.T.copy()
+      pts=(i+1)*1001/60000
+      with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+       expected=full.update(frame,pts)
+      self.assertEqual(len(expected[0]),2)
+      self.assertEqual(expected[1]['global_change'],delta==20)
+      with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+       self.assertEqual(local.update(frame,pts),expected)
+      self.assertLessEqual(sum(call.args[0].size for call in label.call_args_list),limit)
+      self.assertEqual(local.last_pts,pts)
+      np.testing.assert_array_equal(local.background,full.background)
+
  def test_object_crossing_split_keeps_one_box(self):
   base=np.full((541,961),100,np.uint8)
   frame=base.copy()

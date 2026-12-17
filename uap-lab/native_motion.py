@@ -113,6 +113,10 @@ def _compact_columns(mask, parts, left):
     if gap * mask.shape[0] < _MIN_SPLIT_SAVINGS:
         return mask, 0, 0
     cut = first[1].stop - left
+    # Filtering can leave detail on only one side. Compact only if
+    # the cropped mask still spans the gap.
+    if cut <= 0 or cut + gap >= mask.shape[1]:
+        return mask, 0, 0
     return cv2.hconcat([mask[:, :cut], mask[:, cut+gap:]]), cut, gap
 
 
@@ -176,7 +180,7 @@ class NativeMotion:
             # A broad exposure change may leave only a few compact edges.
             # Trimming just a few columns can slow labeling, so compare
             # actual sizes after padding, block alignment and clipping.
-            if len(parts)==1 and mask.size>=_MIN_SPLIT_SAVINGS:
+            if mask.size>=_MIN_SPLIT_SAVINGS:
                 cropped,y,x=_label_mask(mask,_padded_region(mask),align_right=True)
                 if mask.size-cropped.size>=_MIN_SPLIT_SAVINGS:
                     mask,top,left=cropped,top+y,left+x

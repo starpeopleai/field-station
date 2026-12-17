@@ -12,13 +12,20 @@ import numpy as np
 from native_motion import NativeMotion
 
 
-def sequence(base, offsets, *, exposure=False):
+def sequence(base, offsets, *, exposure=False, band_delta=0):
     for i in range(60):
         if exposure:
             # Exercise the full exposure count on every frame.
             frame = base + 20 if i % 2 else base - 20
         else:
             frame = base.copy()
+        if band_delta:
+            # Broad changes separated by 100 quiet rows can leave only
+            # two thin edges, or just the moving targets, after filtering.
+            frame[:490] = frame[-490:] = 120 + (band_delta if i % 2 else -band_delta)
+            if band_delta == 12:
+                for y in (440, 640):
+                    cv2.circle(frame, (450 + 3*i, y), 12, 50, -1)
         for dx, dy in offsets:
             cv2.circle(frame, (450 + 3*i + dx, 330 + i + dy), 12, 50, -1)
         yield frame, (i + 1) * 1001 / 60000
@@ -36,9 +43,10 @@ def peak_bytes(detector, base, frames):
         tracemalloc.stop()
 
 
-def benchmark(baseline):
+def benchmark(baseline, scenes=()):
     cv2.setNumThreads(2)
-    base = np.random.default_rng(731).integers(157, 164, (1080, 1920), dtype=np.uint8)
+    textured = np.random.default_rng(731).integers(157, 164, (1080, 1920), dtype=np.uint8)
+    bands = {'band_edges': 20, 'band_targets': 12}
     versions = {'baseline': baseline, 'current': NativeMotion}
     # Exercise a five-column saving and two near-full odd widths after padding.
     grids = {'exposure_grid': (range(0, 1920, 61), 50),
@@ -56,9 +64,13 @@ def benchmark(baseline):
                            ('cross_both', [(-280, -260), (445, 190), (1170, 640)]),
                            ('quiet', []),
                            ('exposure', []), ('exposure_target', [(0, 0)]),
+                           *((name, []) for name in bands),
                            *((name, [(0, 0)]) for name in grids)]:
+        if scenes and scene not in scenes:
+            continue
+        base = np.full_like(textured, 120) if scene in bands else textured
         exposure = scene.startswith('exposure')
-        frames = list(sequence(base, offsets, exposure=exposure))
+        frames = list(sequence(base, offsets, exposure=exposure, band_delta=bands.get(scene, 0)))
         if scene in grids:
             columns, value = grids[scene]
             rows = range(0, 1080, 53)
@@ -71,6 +83,9 @@ def benchmark(baseline):
         for frame, pts in [(base, 0), *frames]:
             expected = before.update(frame, pts)
             assert expected == after.update(frame, pts)
+            if scene in bands and pts:
+                assert expected[1]['global_change'] == (scene == 'band_edges')
+                assert len(expected[0]) == 2
             if exposure and pts:
                 assert expected[1]['global_change']
                 if scene in grids:
@@ -116,4 +131,4 @@ def benchmark(baseline):
 
 
 if __name__ == '__main__':
-    benchmark(runpy.run_path(sys.argv[1])['NativeMotion'])
+    benchmark(runpy.run_path(sys.argv[1])['NativeMotion'], sys.argv[2:])
