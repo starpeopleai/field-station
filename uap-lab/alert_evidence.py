@@ -1,7 +1,35 @@
 """Pin native alert context independently of the expiring capture spool."""
 import hashlib,json,os,re
+from bisect import bisect_left, bisect_right
+from operator import itemgetter
 from pathlib import Path
 from spool_events import atomic
+
+class _SegmentIndex:
+    """One generation snapshot, shared only within a preservation pass."""
+    def __init__(self, entries):
+        self.entries = entries
+        self.ordered = False
+        previous_start = previous_end = -float('inf')
+        try:
+            for row in entries:
+                start, end = row['start'], row['end']
+                if not (previous_start <= start and previous_end <= end):
+                    return
+                previous_start, previous_end = start, end
+        except (KeyError, TypeError):
+            # Let the original scan report malformed rows for each affected alert.
+            return
+        self.ordered = True
+
+    def window(self, pts):
+        # Keep the original comparisons for irregular indices or a NaN timestamp.
+        if not self.ordered or pts != pts:
+            return [e for e in self.entries if e['end'] >= pts-5 and e['start'] <= pts+5]
+        # Both edges are inclusive, including all segments tied at either edge.
+        first = bisect_left(self.entries, pts-5, key=itemgetter('end'))
+        stop = bisect_right(self.entries, pts+5, lo=first, key=itemgetter('start'))
+        return self.entries[first:stop]
 
 def backed_up(root,event,folder):
  receipt=folder/'review-source.json'
@@ -28,8 +56,9 @@ def preserve(root):
    generation=event['generation']
    if not re.fullmatch(r'run-[a-f0-9]+',generation):raise ValueError('Invalid alert generation')
    spool=root/'capture-spool'/generation
-   if generation not in indices:indices[generation]=[json.loads(line) for line in (spool/'segments-index.jsonl').read_text().splitlines()]
-   selected=[e for e in indices[generation] if e['end']>=event['pts_seconds']-5 and e['start']<=event['pts_seconds']+5]
+   if generation not in indices:
+    indices[generation]=_SegmentIndex([json.loads(line) for line in (spool/'segments-index.jsonl').read_text().splitlines()])
+   selected=indices[generation].window(event['pts_seconds'])
    if not selected or (max(e['end'] for e in selected)<event['pts_seconds']+5 and not (spool/'closed.json').exists()):continue
    target=root/'notifications/evidence'/generation;target.mkdir(parents=True,exist_ok=True)
    for e in selected:
