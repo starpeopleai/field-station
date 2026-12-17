@@ -12,7 +12,7 @@ import numpy as np
 from native_motion import NativeMotion
 
 
-def sequence(base, offsets, *, exposure=False, band_delta=0):
+def sequence(base, offsets, *, exposure=False, band_delta=0, sparse=False):
     for i in range(60):
         if exposure:
             # Exercise the full exposure count on every frame.
@@ -26,6 +26,10 @@ def sequence(base, offsets, *, exposure=False, band_delta=0):
             if band_delta == 12:
                 for y in (440, 640):
                     cv2.circle(frame, (450 + 3*i, y), 12, 50, -1)
+        if sparse:
+            # Keep both columns in one label pass, with a wide empty gap.
+            for x, y in ((20, 20), (20, 1000), (1820, 500)):
+                cv2.circle(frame, (x + i, y + i), 12, 50, -1)
         for dx, dy in offsets:
             cv2.circle(frame, (450 + 3*i + dx, 330 + i + dy), 12, 50, -1)
         yield frame, (i + 1) * 1001 / 60000
@@ -59,6 +63,7 @@ def benchmark(baseline, scenes=()):
                            ('spread_three', [(-325, -210), (150, 540), (1090, 50)]),
                            ('spread_four', [(-325, -210), (150, 540), (890, 580), (1210, -90)]),
                            ('interleaved', [(0, 0), (1100, 100), (50, 500)]),
+                           ('sparse', []),
                            ('cross_x', [(-280, -210), (445, -130), (1170, 550)]),
                            ('cross_y', [(70, -260), (530, 190), (150, 640)]),
                            ('cross_both', [(-280, -260), (445, 190), (1170, 640)]),
@@ -70,7 +75,8 @@ def benchmark(baseline, scenes=()):
             continue
         base = np.full_like(textured, 120) if scene in bands else textured
         exposure = scene.startswith('exposure')
-        frames = list(sequence(base, offsets, exposure=exposure, band_delta=bands.get(scene, 0)))
+        frames = list(sequence(base, offsets, exposure=exposure, band_delta=bands.get(scene, 0),
+                               sparse=scene == 'sparse'))
         if scene in grids:
             columns, value = grids[scene]
             rows = range(0, 1080, 53)

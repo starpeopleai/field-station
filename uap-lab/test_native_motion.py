@@ -394,6 +394,25 @@ class MotionTests(unittest.TestCase):
     self.assertEqual(local.last_pts,.06)
     np.testing.assert_array_equal(local.background,full.background)
 
+ def test_sparse_targets_do_not_rescan_empty_columns_after_filtering(self):
+  base=np.random.default_rng(731).integers(157,164,(1080,1920),dtype=np.uint8)
+  local,full=NativeMotion(),NativeMotion()
+  for detector in (local,full):detector.update(base,0)
+  for i in range(2):
+   frame=base.copy()
+   for x,y in ((20,20),(20,1000),(1820,500)):
+    cv2.circle(frame,(x+i,y+i),12,50,-1)
+   pts=(i+1)*1001/60000
+   with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+    expected=full.update(frame,pts)
+   self.assertEqual(len(expected[0]),3)
+   with patch.object(cv2,'boundingRect',wraps=cv2.boundingRect) as scan:
+    self.assertEqual(local.update(frame,pts),expected)
+   # Only the initial motion bounds need more than half the frame.
+   self.assertLessEqual(sum(call.args[0].size>frame.size//2 for call in scan.call_args_list),1)
+   self.assertEqual(local.last_pts,pts)
+   np.testing.assert_array_equal(local.background,full.background)
+
  def test_target_crossing_long_axis_split_still_allows_perpendicular_gap(self):
   base=np.full((541,961),100,np.uint8)
   frame=base.copy()
@@ -418,9 +437,10 @@ class MotionTests(unittest.TestCase):
   base=np.full((1080,1920),120,np.uint8)
   for delta,targets,limit in [(20,(),230400),
                               (12,((450,440),(450,640)),12450),
+                              (12,((20,440),(1900,440)),100000),
                               (12,((20,640),(1900,640)),100000)]:
-   # Transposing puts both bands in one label pass. The last crop is
-   # tall enough for compaction but lies entirely beyond the gap.
+   # Transposing puts both bands in one label pass. The last two crops
+   # are tall enough for compaction but lie on just one side of the gap.
    for transpose in (False,True):
     with self.subTest(delta=delta,targets=targets,transpose=transpose):
      initial=base.T.copy() if transpose else base

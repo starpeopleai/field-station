@@ -105,6 +105,22 @@ def _label_mask(changed, region, *, align_right=False):
     return changed[top:rows.stop, left:right], top, left
 
 
+def _filtered_region(changed, details, top, left):
+    # Filtering only removes pixels. Find the union in label-mask
+    # coordinates without scanning the empty space between detail regions.
+    bounds = []
+    for rows, cols in details:
+        pixels = changed[rows, cols]
+        if cv2.hasNonZero(pixels):
+            bounds.append(_padded_region(pixels, cols.start-left, rows.start-top))
+    if not bounds:
+        return None
+    if len(bounds) == 1:
+        return bounds[0]
+    return tuple(slice(min(s.start for s in axis), max(s.stop for s in axis))
+                 for axis in zip(*bounds))
+
+
 def _compact_columns(mask, parts, left):
     # Both padded regions retain their dilation margins. Remove an even
     # number of empty columns to keep the right group on the same 2x2 grid.
@@ -173,19 +189,23 @@ class NativeMotion:
         # Both dilations together expand foreground by at most two pixels,
         # well inside the blur padding except at the actual frame edges.
         regions=_label_regions(parts,region)
+        joined=len(parts)==2 and len(regions)==1
         for bounds in regions:
             mask,top,left=_label_mask(changed,bounds)
-            if not cv2.hasNonZero(mask):
-                continue
             # A broad exposure change may leave only a few compact edges.
             # Trimming just a few columns can slow labeling, so compare
             # actual sizes after padding, block alignment and clipping.
             if mask.size>=_MIN_SPLIT_SAVINGS:
-                cropped,y,x=_label_mask(mask,_padded_region(mask),align_right=True)
+                filtered=_filtered_region(changed,details if joined else (bounds,),top,left)
+                if filtered is None:
+                    continue
+                cropped,y,x=_label_mask(mask,filtered,align_right=True)
                 if mask.size-cropped.size>=_MIN_SPLIT_SAVINGS:
                     mask,top,left=cropped,top+y,left+x
+            elif not cv2.hasNonZero(mask):
+                continue
             cut=gap=0
-            if len(parts)==2 and len(regions)==1:
+            if joined:
                 mask,cut,gap=_compact_columns(mask,parts,left)
             mask=cv2.dilate(mask,kernel)
             mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
