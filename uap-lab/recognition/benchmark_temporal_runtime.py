@@ -1,4 +1,6 @@
 """Measure one synthetic frame after two frames of history, with the bank loaded."""
+import runpy
+import sys
 from statistics import median
 from time import process_time_ns
 import tracemalloc
@@ -31,13 +33,21 @@ def measure(runtime, count, trace):
 
 
 if __name__ == '__main__':
-    for count, windows in [(16, 128), (140, 512), (140, 2048), (140, 4096)]:
-        runtime = TemporalRuntime('synthetic')
-        runtime.bank = np.random.default_rng(73).normal(size=(windows, len(FEATURES)))
-        runtime.scale = np.ones(len(FEATURES))
-        runtime.labels = ['bird', 'plane'] * (windows // 2)
-        measure(runtime, count, False)
+    versions = {'current': TemporalRuntime}
+    if len(sys.argv) > 1:
+        versions['base'] = runpy.run_path(sys.argv[1])['TemporalRuntime']
+    for count, windows in [(1, 128), (16, 128), (140, 512), (140, 2048), (140, 4096)]:
+        runtimes = {name: cls('synthetic') for name, cls in versions.items()}
+        for runtime in runtimes.values():
+            runtime.bank = np.random.default_rng(73).normal(size=(windows, len(FEATURES)))
+            runtime.scale = np.ones(len(FEATURES))
+            runtime.labels = ['bird', 'plane'] * (windows // 2)
+            measure(runtime, count, False)
         for trace, unit in [(True, 'peak MiB'), (False, 'CPU ms')]:
-            values = [measure(runtime, count, trace) for _ in range(9)]
-            print(f'{count} tracks, {windows} windows, {unit}: '
-                  f'{median(values):.4f} ({min(values):.4f}–{max(values):.4f})')
+            samples = {name: [] for name in versions}
+            for trial in range(10):
+                for name in versions if trial % 2 else reversed(versions):
+                    samples[name].append(measure(runtimes[name], count, trace))
+            for name, values in samples.items():
+                print(f'{name}, {count} tracks, {windows} windows, {unit}: '
+                      f'{median(values):.4f} ({min(values):.4f}–{max(values):.4f})')
