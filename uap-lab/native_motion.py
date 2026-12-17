@@ -207,8 +207,9 @@ class NativeMotion:
             cut=gap=0
             if joined:
                 mask,cut,gap=_compact_columns(mask,parts,left)
-            mask=cv2.dilate(mask,kernel)
-            mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
+            # The opening's 2x2 dilation followed by 3x3 expansion samples
+            # offsets -2 through +1 on each axis, exactly a centered 4x4.
+            mask=cv2.dilate(mask,np.ones((4,4),np.uint8))
             for x,y,bw,bh,area in cv2.connectedComponentsWithStats(mask,8)[2][1:]:
                 if area<6 or min(bw,bh)<3:continue
                 x=int(x)

@@ -60,6 +60,27 @@ class MotionTests(unittest.TestCase):
   np.testing.assert_array_equal(detector.background,expected)
   self.assertEqual(detector.last_pts,.02)
 
+ def test_single_dilation_matches_both_passes_at_edges_and_in_crops(self):
+  base=np.full((181,321),100,np.uint8)
+  dilate=cv2.dilate
+  for y,x in [(0,0),(37,53)]:
+   with self.subTest(origin=(y,x)):
+    frame=base.copy()
+    frame[y:y+8,x:x+8]=33
+    frame[y+1:y+9,x+11:x+19]=33
+    frame[-8:,-8:]=33
+    frame.flags.writeable=False
+    detector=NativeMotion()
+    detector.update(base,0)
+    with patch.object(cv2,'dilate',wraps=cv2.dilate) as expand, \
+         patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+     detector.update(frame,.02)
+    expand.assert_called_once()
+    label.assert_called_once()
+    opened=dilate(expand.call_args.args[0],np.ones((2,2),np.uint8))
+    expected=dilate(opened,np.ones((3,3),np.uint8))
+    np.testing.assert_array_equal(label.call_args.args[0],expected)
+
  def test_quiet_native_frame_advances_state_without_building_a_mask(self):
   base=np.full((545,965),100,np.uint8)
   detector=NativeMotion()
