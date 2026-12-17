@@ -43,14 +43,16 @@ def benchmark(baseline):
                            ('spread', [(0, 0), (1100, 500)]),
                            ('interleaved', [(0, 0), (1100, 100), (50, 500)]),
                            ('quiet', []),
-                           ('exposure', [])]:
-        frames = list(sequence(base, offsets, exposure=scene == 'exposure'))
+                           ('exposure', []), ('exposure_target', [(0, 0)])]:
+        exposure = scene in ('exposure', 'exposure_target')
+        frames = list(sequence(base, offsets, exposure=exposure))
         before, after = baseline(), NativeMotion()
         for frame, pts in [(base, 0), *frames]:
             expected = before.update(frame, pts)
             assert expected == after.update(frame, pts)
-            if scene == 'exposure' and pts:
+            if exposure and pts:
                 assert expected[1]['global_change']
+                assert len(expected[0]) == len(offsets)
             assert before.last_pts == after.last_pts == pts
             np.testing.assert_array_equal(before.background, after.background)
 

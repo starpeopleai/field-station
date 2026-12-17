@@ -60,6 +60,34 @@ class MotionTests(unittest.TestCase):
   np.testing.assert_array_equal(detector.background,expected)
   self.assertEqual(detector.last_pts,.02)
 
+ def test_exposure_edges_reuse_blur_buffers_and_preserve_clipped_targets(self):
+  base=np.full((181,321),100,np.uint8)
+  frame=np.full_like(base,120)
+  frame[:10,:10]=33
+  frame[-10:,-10:]=33
+  frame.flags.writeable=False
+  detector=NativeMotion()
+  detector.update(base,0)
+  blur=cv2.GaussianBlur
+  buffers=[]
+  def record_blur(*args,**kwargs):
+   result=blur(*args,**kwargs)
+   buffers.append(result)
+   return result
+  with patch.object(cv2,'GaussianBlur',record_blur), patch.object(cv2,'erode',wraps=cv2.erode) as erode:
+   boxes,status=detector.update(frame,.02)
+  self.assertEqual(boxes,[[0,0,17,17],[306,166,15,15]])
+  self.assertEqual(status,dict(warming=False,global_change=True,candidate_count=2))
+  self.assertEqual(detector.last_pts,.02)
+  expected=base.astype(np.float32)
+  cv2.accumulateWeighted(frame,expected,.04)
+  np.testing.assert_array_equal(detector.background,expected)
+  # The detail erosion can use the two blur arrays for both input and output.
+  self.assertEqual(len(buffers),2)
+  edges=erode.call_args
+  self.assertIs(edges.args[0],buffers[0])
+  self.assertIs(edges.kwargs.get('dst'),buffers[1])
+
  def test_subthreshold_frame_skips_erosion_but_advances_background_and_time(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)
