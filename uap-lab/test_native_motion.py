@@ -60,6 +60,28 @@ class MotionTests(unittest.TestCase):
   np.testing.assert_array_equal(detector.background,expected)
   self.assertEqual(detector.last_pts,.02)
 
+ def test_local_erosion_preserves_real_and_artificial_row_boundaries(self):
+  base=np.full((544,961),100,np.uint8)
+  # At a real top edge a one-row stripe survives erosion. At the start
+  # of a cropped band (204) it must see the unchanged row above it.
+  for y in (0,203,204,205,535):
+   with self.subTest(y=y):
+    frame=base+7
+    frame[y,10:20]=33
+    frame[y:y+8,900:908]=33
+    frame[y+1:y+9,400:408]=33
+    frame.flags.writeable=False
+    local,full=NativeMotion(),NativeMotion()
+    for detector in (local,full):detector.update(base,0)
+    with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+     expected=full.update(frame,.06)
+    self.assertEqual(len(expected[0]),3 if y==0 else 2)
+    with patch.object(cv2,'erode',wraps=cv2.erode) as erode:
+     self.assertEqual(local.update(frame,.06),expected)
+    self.assertEqual(local.last_pts,.06)
+    np.testing.assert_array_equal(local.background,full.background)
+    self.assertLess(erode.call_args_list[0].args[0].size,frame.size//2)
+
  def test_exposure_edges_reuse_blur_buffers_and_preserve_clipped_targets(self):
   base=np.full((181,321),100,np.uint8)
   frame=np.full_like(base,120)

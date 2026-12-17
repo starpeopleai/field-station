@@ -7,6 +7,23 @@ import numpy as np
 _MIN_SPLIT_SAVINGS = 128 * 1024
 
 
+def _erosion_rows(changed):
+    # Probe at most eight bands, stopping at the first change on each
+    # side. Small trims do not pay for the probes and in-place erosion.
+    height = changed.shape[0]
+    step = (height + 7) // 8
+    top, bottom = 0, height
+    while top + step < bottom and not cv2.hasNonZero(changed[top:top+step]):
+        top += step
+    while bottom - step > top and not cv2.hasNonZero(changed[bottom-step:bottom]):
+        bottom -= step
+    if bottom - top > height // 2:
+        return 0, height
+    # The 2x2 kernel reads the current and preceding rows. Keep one
+    # zero row so a cropped top edge behaves like the frame interior.
+    return max(0, top - 1), bottom
+
+
 def _padded_region(changed, left=0, top=0):
     # Include the 15x15 blur radius plus one pixel for the 2x2 edge erosion.
     x, y, w, h = cv2.boundingRect(changed)
@@ -117,10 +134,20 @@ class NativeMotion:
         # Erosion distributes over intersection. If no changed pixels survive
         # the opening's erosion, neither detail scale can contribute a box.
         kernel=np.ones((2,2),np.uint8)
-        changed=cv2.erode(changed,kernel,dst=difference)
-        if not cv2.hasNonZero(changed):
+        top,bottom=0,h
+        if count<=limit and changed.size>=2*_MIN_SPLIT_SAVINGS:
+            top,bottom=_erosion_rows(changed)
+        if top or bottom<h:
+            # Erosion cannot create foreground in the excluded zero rows.
+            # Keep the full mask for native coordinates and blur padding.
+            del difference
+            active=changed[top:bottom]
+            cv2.erode(active,kernel,dst=active)
+        else:
+            active=changed=cv2.erode(changed,kernel,dst=difference)
+        if not cv2.hasNonZero(active):
             return [],dict(warming=False,global_change=global_change,candidate_count=0)
-        region=_padded_region(changed)
+        region=_padded_region(active,top=top)
         # Fine edges alone disappear with modest motion blur. A second local
         # contrast scale preserves compact soft silhouettes without treating
         # broad cloud gradients or exposure changes as objects.
