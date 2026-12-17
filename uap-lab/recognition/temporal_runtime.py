@@ -33,6 +33,16 @@ def add_shape_descriptors(image, observations):
 # 32,768 pairs of 18 float64 features need 4.5 MiB for the squared differences.
 _BATCH_PAIRS = 32_768
 
+def _batch_distances(bank, batch):
+    # Fill the bounded work array with each vector once per window. This
+    # lets subtraction traverse a whole bank at a time instead of repeatedly
+    # broadcasting over short feature rows. Keep the original reduction order.
+    work = batch[:, None, :].repeat(len(bank), axis=1)
+    np.subtract(bank, work, out=work)
+    np.square(work, out=work)
+    return np.mean(work, axis=2)
+
+
 class TemporalRuntime:
     def __init__(self,path):
         self.path=Path(path);self.signature=None;self.model_id=None;self.bank=None;self.labels=[];self.scale=None;self.state='needs_temporal_annotations';self.error=None
@@ -81,7 +91,7 @@ class TemporalRuntime:
         batch_size=max(1,min(128,_BATCH_PAIRS//len(self.bank)))
         for start in range(0,len(vectors),batch_size):
             batch=np.asarray(vectors[start:start+batch_size])
-            distances=np.mean((self.bank[None,:,:]-batch[:,None,:])**2,axis=2)
+            distances=_batch_distances(self.bank,batch)
             for (observation,track),row in zip(selected[start:start+batch_size],distances):
                 result=self.result(track,row)
                 if result is not None:observation['temporal']=result

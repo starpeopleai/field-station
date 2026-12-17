@@ -33,6 +33,34 @@ class ShapeDescriptorTests(unittest.TestCase):
             self.assertEqual([obs['shape_descriptor'] for obs in observations], [shape_descriptor(image)] * 3)
 
 class TemporalRuntimeTests(unittest.TestCase):
+ def test_search_reuses_one_work_array_and_preserves_every_distance(self):
+  rng=np.random.default_rng(731)
+  runtime=TemporalRuntime('synthetic')
+  runtime.scale=np.linspace(.1,2,len(FEATURES))
+  runtime.bank=rng.normal(size=(513,len(FEATURES)))
+  runtime.bank.flags.writeable=False
+  runtime.labels=['bird']*len(runtime.bank)
+  tracks={i:{} for i in range(7)}
+  def observations(frame):
+   return [dict(proposed_track_id=i,box=[10*i+frame*i,10,8,8],
+                shape_descriptor=rng.random(64).tolist()) for i in reversed(tracks)]
+  runtime.observe_many(observations(0),tracks,0.,1000,500)
+  runtime.observe_many(observations(1),tracks,.017,1000,500)
+  rows=observations(2)
+  vectors=[runtime.vector(row,tracks[row['proposed_track_id']].copy(),.051,1000,500) for row in rows]
+  expected=np.mean((runtime.bank[None,:,:]-np.asarray(vectors)[:,None,:])**2,axis=2)
+  with patch('temporal_runtime.np.subtract',wraps=np.subtract) as subtract, \
+       patch('temporal_runtime.np.square',wraps=np.square) as square, \
+       patch.object(runtime,'result',wraps=runtime.result) as result:
+   runtime.observe_many(rows,tracks,.051,1000,500)
+  np.testing.assert_array_equal([call.args[1] for call in result.call_args_list],expected)
+  subtract.assert_called_once()
+  square.assert_called_once()
+  work=subtract.call_args.args[1]
+  self.assertEqual(work.shape,(len(rows),len(runtime.bank),len(FEATURES)))
+  self.assertIs(subtract.call_args.kwargs['out'],work)
+  self.assertIs(square.call_args.kwargs['out'],work)
+
  def test_bounded_batches_match_individual_predictions_and_history(self):
   runtime=TemporalRuntime('synthetic')
   runtime.scale=np.ones(len(FEATURES))
