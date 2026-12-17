@@ -42,6 +42,17 @@ def _detail_regions(changed, region):
     return first, second
 
 
+def _label_regions(parts, region):
+    # Disjoint padded row ranges keep the dilated components separate
+    # and let us concatenate labels in native scan order. Side-by-side
+    # groups can interleave, so label those together.
+    if len(parts) == 2:
+        upper, lower = sorted(parts, key=lambda part: part[0].start)
+        if upper[0].stop <= lower[0].start:
+            return upper, lower
+    return (region,)
+
+
 class NativeMotion:
     def __init__(self):
         self.background=None;self.last_pts=None
@@ -74,7 +85,8 @@ class NativeMotion:
         # Fine edges alone disappear with modest motion blur. A second local
         # contrast scale preserves compact soft silhouettes without treating
         # broad cloud gradients or exposure changes as objects.
-        for part in _detail_regions(changed,region):
+        parts=_detail_regions(changed,region)
+        for part in parts:
             local=gray[part]
             fine_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(5,5),1))
             soft_detail=cv2.absdiff(local,cv2.GaussianBlur(local,(15,15),3))
@@ -87,12 +99,12 @@ class NativeMotion:
         # OpenCV labels 8-connected components in 2x2 blocks. Round the
         # origin out to the native block grid so nearby objects retain
         # full-frame label order. Any extra row or column is already zero.
-        rows,cols=region
-        top,left=rows.start & ~1,cols.start & ~1
-        mask=changed[top:rows.stop,left:cols.stop]
-        # Dilation cannot create foreground in an empty mask. A uniform
-        # exposure change can still trigger capture without any boxes.
-        if cv2.hasNonZero(mask):
+        for rows,cols in _label_regions(parts,region):
+            top,left=rows.start & ~1,cols.start & ~1
+            mask=changed[top:rows.stop,left:cols.stop]
+            # A uniform exposure change can still trigger capture without boxes.
+            if not cv2.hasNonZero(mask):
+                continue
             mask=cv2.dilate(mask,kernel)
             mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
             for x,y,bw,bh,area in cv2.connectedComponentsWithStats(mask,8)[2][1:]:
