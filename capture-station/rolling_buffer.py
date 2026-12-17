@@ -100,9 +100,9 @@ class RollingBuffer:
                 segment=dict(file=name,start=start,end=end,start_epoch=self.anchor+start,
                              end_epoch=self.anchor+end,bytes=stat.st_size)
                 if self.durable:
-                    digest=hashlib.sha256()
                     with file.open('rb') as source:
-                        for block in iter(lambda:source.read(1024*1024),b''):digest.update(block)
+                        # Reuse one read buffer while holding the capture lock.
+                        digest=hashlib.file_digest(source,'sha256')
                         os.fsync(source.fileno())
                     segment['sha256']=digest.hexdigest()
                     save(self.path/(name+'.json'),segment)
