@@ -11,6 +11,26 @@ from object_analysis import shape_measurement,decide_object,ObjectAnalysis
 from boxed_frames import sync_boxed
 
 class AnalysisTests(TestCase):
+    def test_isolated_silhouette_skips_flood_mask_but_excludes_enclosed_noise(self):
+        im=Image.new('L',(64,64),40)
+        draw=ImageDraw.Draw(im)
+        draw.rectangle((12,16,43,47),outline=220,width=3)
+        box=dict(left=12,top=16,right=44,bottom=48)
+        # Spy only on allocations made by object_analysis, leaving NumPy internals alone.
+        arrays=SimpleNamespace(**vars(np))
+        arrays.zeros_like=Mock(wraps=np.zeros_like)
+        with patch('object_analysis.np',arrays):
+            ring=shape_measurement(im,box)
+        self.assertEqual(ring,dict(label='irregular',area_pixels=348,width_pixels=32,height_pixels=32,
+            circularity=.081,axis_ratio=1.,fill_fraction=.34,contrast_threshold=36.))
+        arrays.zeros_like.assert_not_called()
+
+        # Even a pixel below the region reporting minimum must be excluded.
+        draw.point((28,32),fill=220)
+        self.assertEqual(shape_measurement(im,box),ring)
+        draw.rectangle((24,27,32,36),fill=220)
+        self.assertEqual(shape_measurement(im,box),ring)
+
     def test_shape_limits_rgb_conversion_and_matches_full_frame_grayscale(self):
         im=Image.new('RGB',(160,120),(65,100,140))
         ImageDraw.Draw(im).ellipse((4,5,27,22),fill=(220,185,60))
