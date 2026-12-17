@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 
-# Extra blurs or copying a mask require a substantial pixel saving.
+# Splitting, compacting or cropping a mask must save substantial work.
 _MIN_SPLIT_SAVINGS = 128 * 1024
 
 
@@ -66,6 +66,15 @@ def _label_regions(parts, region):
     return (region,)
 
 
+def _label_mask(changed, region):
+    # OpenCV labels 8-connected components in 2x2 blocks. Round the
+    # origin out to the native block grid to retain full-frame order.
+    # Any extra row or column is already zero.
+    rows, cols = region
+    top, left = rows.start & ~1, cols.start & ~1
+    return changed[top:rows.stop, left:cols.stop], top, left
+
+
 def _compact_columns(mask, parts, left):
     # Both padded regions retain their dilation margins. Remove an even
     # number of empty columns to keep the right group on the same 2x2 grid.
@@ -117,21 +126,19 @@ class NativeMotion:
             _filter_detail(gray[part],changed[part],kernel)
         # Both dilations together expand foreground by at most two pixels,
         # well inside the blur padding except at the actual frame edges.
-        # OpenCV labels 8-connected components in 2x2 blocks. Round the
-        # origin out to the native block grid so nearby objects retain
-        # full-frame label order. Any extra row or column is already zero.
         regions=_label_regions(parts,region)
-        for rows,cols in regions:
-            # A broad exposure change may leave only a few compact edges.
-            # Tighten large masks before dilation. Split masks still need
-            # their original bounds for the column offsets below.
-            pixels=changed[rows,cols]
-            if not cv2.hasNonZero(pixels):
+        for bounds in regions:
+            mask,top,left=_label_mask(changed,bounds)
+            if not cv2.hasNonZero(mask):
                 continue
-            if len(parts)==1 and pixels.size>=_MIN_SPLIT_SAVINGS:
-                rows,cols=_padded_region(pixels,cols.start,rows.start)
-            top,left=rows.start & ~1,cols.start & ~1
-            mask=changed[top:rows.stop,left:cols.stop]
+            # A broad exposure change may leave only a few compact edges.
+            # Trimming just a few columns can slow labeling, so compare
+            # actual sizes after padding, block alignment and clipping.
+            if len(parts)==1 and mask.size>=_MIN_SPLIT_SAVINGS:
+                tight=_padded_region(mask,left,top)
+                cropped,y,x=_label_mask(changed,tight)
+                if mask.size-cropped.size>=_MIN_SPLIT_SAVINGS:
+                    mask,top,left=cropped,y,x
             cut=gap=0
             if len(parts)==2 and len(regions)==1:
                 mask,cut,gap=_compact_columns(mask,parts,left)

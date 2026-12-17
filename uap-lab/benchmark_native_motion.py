@@ -43,16 +43,27 @@ def benchmark(baseline):
                            ('spread', [(0, 0), (1100, 500)]),
                            ('interleaved', [(0, 0), (1100, 100), (50, 500)]),
                            ('quiet', []),
-                           ('exposure', []), ('exposure_target', [(0, 0)])]:
-        exposure = scene in ('exposure', 'exposure_target')
+                           ('exposure', []), ('exposure_target', [(0, 0)]),
+                           ('exposure_grid', [(0, 0)])]:
+        exposure = scene in ('exposure', 'exposure_target', 'exposure_grid')
         frames = list(sequence(base, offsets, exposure=exposure))
+        if scene == 'exposure_grid':
+            # Dense detail leaves only five columns to trim after padding.
+            for frame, _ in frames:
+                for y in range(0, 1080, 53):
+                    for x in range(0, 1920, 61):
+                        frame[y:y+10, x:x+10] = 50
         before, after = baseline(), NativeMotion()
         for frame, pts in [(base, 0), *frames]:
             expected = before.update(frame, pts)
             assert expected == after.update(frame, pts)
             if exposure and pts:
                 assert expected[1]['global_change']
-                assert len(expected[0]) == len(offsets)
+                if scene == 'exposure_grid':
+                    # The moving target can join two of the 32 x 21 grid targets.
+                    assert 671 <= len(expected[0]) <= 673
+                else:
+                    assert len(expected[0]) == len(offsets)
             assert before.last_pts == after.last_pts == pts
             np.testing.assert_array_equal(before.background, after.background)
 

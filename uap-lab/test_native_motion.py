@@ -347,6 +347,23 @@ class MotionTests(unittest.TestCase):
     label.assert_called_once()
     self.assertLess(label.call_args.args[0].size,frame.size//16)
 
+ def test_dense_exposure_keeps_original_label_bounds(self):
+  # After padding, cropping this grid removes just five columns.
+  base=np.random.default_rng(731).integers(157,164,(1080,1920),dtype=np.uint8)
+  frame=base-20
+  cv2.circle(frame,(450,330),12,50,-1)
+  for y in range(0,1080,53):
+   for x in range(0,1920,61):
+    frame[y:y+10,x:x+10]=50
+  detector=NativeMotion()
+  detector.update(base,0)
+  with patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+   boxes,status=detector.update(frame,1001/60000)
+  self.assertEqual(len(boxes),672)
+  self.assertEqual(status,dict(warming=False,global_change=True,candidate_count=672))
+  label.assert_called_once()
+  self.assertEqual(label.call_args.args[0].shape,frame.shape)
+
  def test_empty_mask_keeps_exposure_trigger_and_advances_background(self):
   detector=NativeMotion()
   base=np.full((32,48),100,np.uint8)
