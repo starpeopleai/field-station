@@ -29,7 +29,14 @@ def shape_measurement(image, box):
     l,t,r,b=[int(box[k]) for k in ('left','top','right','bottom')]
     l=max(0,l-10);t=max(0,t-10);r=min(w,r+10);b=min(h,b+10)
     if r<=l or b<=t:return dict(label='unresolved',reason='Invalid region')
-    a=np.asarray(image.convert('L').crop((l,t,r,b)),dtype=np.float32)
+    # RGB to grayscale is pixel-local. Crop first when the temporary RGB
+    # crop (four bytes per pixel in Pillow) fits in one grayscale frame.
+    if image.mode=='RGB' and 4*(r-l)*(b-t)<=w*h:
+        gray=image.crop((l,t,r,b)).convert('L')
+    else:
+        gray=image.convert('L').crop((l,t,r,b))
+    a=np.asarray(gray,dtype=np.float32)
+    del gray
     border=np.concatenate((a[0],a[-1],a[:,0],a[:,-1]))
     background=float(np.median(border));mad=float(np.median(np.abs(border-background)))
     threshold=max(8.,4*mad,float(np.percentile(np.abs(a-background),99))*.2)
