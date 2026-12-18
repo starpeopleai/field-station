@@ -59,6 +59,38 @@ def scattered(n):
 
 
 class StateTests(unittest.TestCase):
+    def test_lone_target_skips_pair_tiles_until_another_track_competes(self):
+        frames = [(0, 0., [[100, 50, 8, 8]]),
+                  (1, .025, [[124, 50, 8, 8]]),  # Inclusive 24px gate.
+                  (2, .05, []),
+                  (3, .075, [[172, 50, 8, 8]]),
+                  (4, .1, [[500, 50, 8, 8]]),  # New track, old one still active.
+                  (5, .125, [[501, 50, 8, 8]])]
+        with patch.object(native_tracks, "_tile_pairs", wraps=native_tracks._tile_pairs) as tiles:
+            rows = exercise(self, native_tracks, frames)
+            self.assertEqual(rows[0]["first_sequence"], 4)
+            tiles.assert_called_once()
+            self.assertEqual(tiles.call_args.args[0].shape, (1, 2))
+
+    def test_lone_target_restored_velocity_cap_and_expiry(self):
+        # Restored vx=-1200 predicts x=350 at .125s. Allow 24 + 80 pixels.
+        for x in (math.nextafter(454., 0.), 454., math.nextafter(454., 455.)):
+            frames = [(0, 0., [[500, 20, 8, 8]]), (1, .125, [[x, 20, 8, 8]])]
+            rows = exercise(self, native_tracks, frames, gap=.125, restore=True)
+            self.assertEqual(rows[0]["observation_count"], 2 if x <= 454 else 1)
+        frames = [(0, 0., [[500, 20, 8, 8]]),
+                  (1, math.nextafter(.125, 1.), [[350, 20, 8, 8]])]
+        self.assertEqual(exercise(self, native_tracks, frames, gap=.125, restore=True)[0]["first_sequence"], 1)
+
+    def test_lone_target_uses_numpy_rounding_at_diagonal_gate(self):
+        # math.hypot can round to the opposite side of the inclusive gate.
+        dx, dy = 7., 22.956480566497994
+        expected = np.hypot(np.array([[dx]]), np.array([[dy]]))[0, 0] <= 24
+        tracker = native_tracks.NativeTracks("synthetic")
+        tracker.update(0, 0., [[0, 0, 4, 4]])
+        row, = tracker.update(1, .01, [[dx, dy, 4, 4]])
+        self.assertEqual(row["first_sequence"], 0 if expected else 1)
+
     def test_numpy_batches_only_admitted_pairs_within_each_tile(self):
         # One possible match per box, exactly at the inclusive 24px gate.
         # The last tile falls just below or exactly on the batching cutoff.

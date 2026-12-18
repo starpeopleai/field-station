@@ -78,6 +78,28 @@ _prepare_rows=_load_rows()
 _FIELDS=('cx','cy','vx','vy','pts','box')
 
 
+def _gate(size, track_size, vx, vy, dt):
+    return np.maximum(24, 3*np.maximum(size, track_size)) + np.minimum(80, np.hypot(vx, vy)*dt)
+
+
+def _single_match(box, tracks, pts):
+    # With at most one pair there is no runner-up in either direction.
+    # Keep float64 and NumPy hypot even here for rounding at the gate.
+    x, y, w, h = map(float, box)
+    if w <= 0 or h <= 0:
+        raise ValueError('Invalid object dimensions')
+    if not tracks:
+        return {}
+    key, track = next(iter(tracks.items()))
+    dt = float(pts) - float(track['pts'])
+    vx, vy = float(track['vx']), float(track['vy'])
+    px = float(track['cx']) + vx*dt
+    py = float(track['cy']) + vy*dt
+    gate = _gate(np.maximum(w, h), float(max(track['box'][2:])), vx, vy, dt)
+    distance = np.hypot(x + w/2 - px, y + h/2 - py)
+    return {0: key} if distance <= gate else {}
+
+
 def _tile_pairs(distance, gate):
     """Yield admitted pairs and their normalized costs in row-major order."""
     rows, cols = np.nonzero(distance <= gate)
@@ -98,8 +120,10 @@ class NativeTracks:
         if discontinuity:self.tracks={}
         self.last_sequence=sequence;self.last_pts=pts
         self.tracks={key:t for key,t in self.tracks.items() if pts-t['pts']<=self.max_gap}
-        by_box={};by_track={};best=None
-        if boxes:
+        by_box={};by_track={};best=None;assigned={}
+        if len(boxes)==1 and len(self.tracks)<=1:
+            assigned=_single_match(boxes[0],self.tracks,pts)
+        elif boxes:
             b=np.asarray(boxes,dtype=np.float64)
             if np.any(b[:,2:]<=0):raise ValueError('Invalid object dimensions')
             if self.tracks:
@@ -122,7 +146,7 @@ class NativeTracks:
                     # Same gates and ambiguity rules, evaluated in bounded NumPy tiles.
                     for first in range(0,len(b),64):
                         bb=b[first:first+64];cx=bb[:,0]+bb[:,2]/2;cy=bb[:,1]+bb[:,3]/2
-                        gate=np.maximum(24,3*np.maximum(np.maximum(bb[:,2],bb[:,3])[:,None],t[:,5]))+np.minimum(80,np.hypot(t[:,2],t[:,3])*dt)
+                        gate=_gate(np.maximum(bb[:,2],bb[:,3])[:,None],t[:,5],t[:,2],t[:,3],dt)
                         distance=np.hypot(cx[:,None]-px,cy[:,None]-py)
                         for row,col,cost in _tile_pairs(distance,gate):
                             i=first+row;key=keys[col]
@@ -159,7 +183,7 @@ class NativeTracks:
                         for row,col,cost in zip(i[ok].tolist(),j[ok].tolist(),(dist[ok]/gate[ok]).tolist()):
                             idx=first+row;key=keys[col]
                             by_box.setdefault(idx,[]).append((cost,key));by_track.setdefault(key,[]).append((cost,idx))
-        assigned={};ambiguous=set();ranked_tracks=set()
+        ambiguous=set();ranked_tracks=set()
         for i,options in by_box.items():
             options.sort();cost,key=options[0]
             # Ambiguous crossings create reviewable splits rather than false identity certainty.

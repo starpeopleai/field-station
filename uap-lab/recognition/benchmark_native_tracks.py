@@ -1,4 +1,6 @@
-"""Compare tracking splits, stable grids and closely spaced moving boxes."""
+"""Compare single-target tracking, splits, stable grids and moving boxes."""
+import runpy
+import sys
 from statistics import median
 from time import process_time_ns
 
@@ -6,10 +8,8 @@ from native_tracks import NativeTracks
 from native_tracks_reference import NativeTracks as Reference
 
 
-def run(tracker, before, after):
-    first = tracker.update(0, 0., before)
-    second = tracker.update(1, 1001/60000, after)
-    return first, second
+def run(tracker, frames):
+    return [tracker.update(*frame) for frame in frames]
 
 
 def cases():
@@ -29,16 +29,32 @@ def cases():
         yield boxes, [[x + 2, y + 1, w, h] for x, y, w, h in boxes], repeats
 
 
+def workloads():
+    for mixed in (False, True):
+        frames = []
+        for i in range(600):
+            boxes = [[100 + 2*i, 300 + i//3, 12, 8]]
+            if mixed:
+                if i % 60 < 5:
+                    boxes = []
+                elif i % 60 >= 45:
+                    boxes.append([1500 - i, 700, 8, 8])
+            frames.append((i, i*1001/60000, boxes))
+        yield "mixed" if mixed else "single", frames, 5
+    for before, after, repeats in cases():
+        yield f"{len(before)} to {len(after)} boxes", [(0, 0., before), (1, 1001/60000, after)], repeats
+
+
 def benchmark(baseline=None):
     versions = {"current": NativeTracks}
     if baseline is not None:
         versions["baseline"] = baseline
-    for before, boxes, repeats in cases():
+    for case, frames, repeats in workloads():
         reference = Reference("synthetic")
-        expected = run(reference, before, boxes)
+        expected = run(reference, frames)
         for cls in versions.values():
             tracker = cls("synthetic")
-            assert run(tracker, before, boxes) == expected
+            assert run(tracker, frames) == expected
             assert vars(tracker) == vars(reference)
             assert list(tracker.tracks) == list(reference.tracks)
 
@@ -48,14 +64,14 @@ def benchmark(baseline=None):
                 cls = versions[name]
                 start = process_time_ns()
                 for _ in range(repeats):
-                    run(cls("synthetic"), before, boxes)
+                    run(cls("synthetic"), frames)
                 elapsed = process_time_ns() - start
                 if trial:
                     samples[name].append(elapsed / repeats / 1000)
         for name, values in samples.items():
-            print(f"{len(before)} to {len(boxes)} boxes, {name} CPU µs/two frames "
+            print(f"{case}, {name} CPU µs/{len(frames)} frames "
                   f"{median(values):.2f} ({min(values):.2f}–{max(values):.2f})")
 
 
 if __name__ == "__main__":
-    benchmark()
+    benchmark(runpy.run_path(sys.argv[1])["NativeTracks"] if len(sys.argv) > 1 else None)
