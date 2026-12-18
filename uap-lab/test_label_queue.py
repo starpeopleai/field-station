@@ -65,6 +65,47 @@ class QueueTests(unittest.TestCase):
    self.assertEqual([r['id'] for r in label_queue.listing(self.data)['items']],[first])
    self.assertEqual(sum(call.args[0]==manifest for call in read.call_args_list),2)
 
+ def _check_warm_pagination(self,restore):
+  from email_review import remove_review
+  key=f'{3:032x}'
+  def save(request):
+   label_queue.label(self.data,dict(id=key,label='not_anomalous',request_id=request))
+  def remove():
+   remove_review(self.data,dict(id=key,sample_id=key))
+  save('a'*32)
+  if restore:remove()
+  warm=label_queue.listing(self.data)
+  self.assertEqual(warm['total'],3 if restore else 2)
+
+  # Publish a change to an existing sample after the reader takes its stat.
+  manifest=self.data/'email-reviews/training-manifest.json'
+  original=Path.stat
+  changed=False
+  def stat(path,*args,**kwargs):
+   nonlocal changed
+   result=original(path,*args,**kwargs)
+   if path==manifest and not changed:
+    changed=True
+    if restore:save('b'*32)
+    else:remove()
+   return result
+  with unittest.mock.patch.object(Path,'stat',stat):
+   page=label_queue.listing(self.data,limit=1)
+  self.assertTrue(changed)
+  ids=[]
+  for _ in range(3):
+   ids.extend(row['id'] for row in page['items'])
+   if not page['next_cursor']:break
+   page=label_queue.listing(self.data,before=page['next_cursor'],limit=1)
+  else:self.fail('Pagination did not finish')
+  self.assertEqual(ids,[f'{i:032x}' for i in ((2,1) if restore else (3,2,1))])
+
+ def test_warm_pagination_during_review_removal(self):
+  self._check_warm_pagination(restore=False)
+
+ def test_warm_pagination_during_review_restoration(self):
+  self._check_warm_pagination(restore=True)
+
  def test_listing_retries_failed_manifest_and_bypasses_cache_for_newer_examples(self):
   root=self.data/'email-reviews';examples=root/'examples';manifest=root/'training-manifest.json'
   key=f'{3:032x}';folder=examples/key;folder.mkdir(parents=True)
