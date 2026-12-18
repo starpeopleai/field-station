@@ -42,6 +42,61 @@ class QueueTests(unittest.TestCase):
   label_queue.label(self.data,dict(id=first['items'][0]['id'],label='anomalous',request_id='a'*32))
   next_page=label_queue.listing(self.data,before=first['next_cursor'],limit=1)
   self.assertEqual(next_page['items'][0]['id'],f'{2:032x}')
+ def test_pages_share_reviewed_ids_but_recheck_delivery_and_manifest_replacement(self):
+  root=self.data/'email-reviews';(root/'examples').mkdir(parents=True)
+  manifest=root/'training-manifest.json'
+  first,second,third=[f'{i:032x}' for i in (1,2,3)]
+  def payload(key):
+   return json.dumps(dict(examples=[dict(event_id=key,sample_id='a'*32,human_confirmed=True),
+                                    dict(event_id=second,human_confirmed=True,deleted=True),
+                                    dict(event_id=third,human_confirmed=False)]))
+  manifest.write_text(payload(first))
+  stamp=manifest.stat().st_mtime_ns
+  with unittest.mock.patch.object(label_queue,'read',wraps=label_queue.read) as read:
+   page=label_queue.listing(self.data,limit=1)
+   self.assertEqual(page['items'][0]['id'],third)
+   rest=label_queue.listing(self.data,before=page['next_cursor'])
+   self.assertEqual([r['id'] for r in rest['items']],[second])
+   (self.root/'notifications/outbox'/third/'delivery.json').write_text('{"state":"expired"}')
+   self.assertEqual([r['id'] for r in label_queue.listing(self.data)['items']],[second])
+   self.assertEqual(sum(call.args[0]==manifest for call in read.call_args_list),1)
+   replacement=manifest.with_suffix('.tmp');replacement.write_text(payload(second))
+   os.utime(replacement,ns=(stamp,stamp));replacement.replace(manifest)
+   self.assertEqual([r['id'] for r in label_queue.listing(self.data)['items']],[first])
+   self.assertEqual(sum(call.args[0]==manifest for call in read.call_args_list),2)
+
+ def test_listing_retries_failed_manifest_and_bypasses_cache_for_newer_examples(self):
+  root=self.data/'email-reviews';examples=root/'examples';manifest=root/'training-manifest.json'
+  key=f'{3:032x}';folder=examples/key;folder.mkdir(parents=True)
+  record=dict(event_id=key,human_confirmed=True)
+  manifest.write_text(json.dumps(dict(examples=[record])))
+  original=label_queue.read
+  def failed(path,default=None):
+   return default if path==manifest else original(path,default)
+  with unittest.mock.patch.object(label_queue,'read',side_effect=failed):
+   self.assertEqual(label_queue.listing(self.data)['total'],3)
+  self.assertEqual(label_queue.listing(self.data)['total'],2)
+  stamp=manifest.stat().st_mtime_ns+10**9
+  os.utime(examples,ns=(stamp,stamp))
+  self.assertEqual(label_queue.listing(self.data)['total'],3)
+  (folder/'review.json').write_text(json.dumps(record))
+  self.assertEqual(label_queue.listing(self.data)['total'],2)
+
+ def test_listing_notices_review_saved_during_manifest_read(self):
+  root=self.data/'email-reviews';examples=root/'examples';manifest=root/'training-manifest.json'
+  examples.mkdir(parents=True);manifest.write_text('{"examples":[]}')
+  key=f'{3:032x}';original=label_queue.read
+  def save_during_read(path,default=None):
+   result=original(path,default)
+   if path==manifest:
+    folder=examples/('a'*32);folder.mkdir()
+    (folder/'review.json').write_text(json.dumps(dict(event_id=key,human_confirmed=True)))
+    stamp=manifest.stat().st_mtime_ns+10**9
+    os.utime(examples,ns=(stamp,stamp))
+   return result
+  with unittest.mock.patch.object(label_queue,'read',side_effect=save_during_read):
+   self.assertNotIn(key,[row['id'] for row in label_queue.listing(self.data)['items']])
+
  def test_queue_reads_each_candidate_file_once_per_request(self):
   hidden,visible,expired=[self.root/'notifications/outbox'/f'{i:032x}' for i in (1,2,3)]
   def set_review_only(target,value):

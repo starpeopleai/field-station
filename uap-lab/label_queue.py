@@ -47,15 +47,25 @@ def _detection_row(root,key,release,include_obsolete,cleared_before):
               image_url='/api/label-queue/image?id='+key,frame_url='/api/label-queue/image?full=1&id='+key,review_url='/email-review?id='+key)
  return None
 
+def _reviewed_ids(records):
+ return frozenset(r.get('event_id') for r in records if r.get('human_confirmed') and not r.get('deleted'))
+
+@lru_cache(maxsize=1)
+def _manifest_reviewed_ids(manifest,identity):
+ # Keep only event IDs for one manifest version. Failed reads must retry.
+ return _reviewed_ids(read(manifest,{})['examples'])
+
 def detections(data,before='',limit=100,include_obsolete=False):
- data=Path(data);limit=max(1,min(100,int(limit)));reviewed=set()
+ data=Path(data);limit=max(1,min(100,int(limit)))
  manifest=data/'email-reviews/training-manifest.json';examples=data/'email-reviews/examples'
  try:
-  if examples.stat().st_mtime_ns>manifest.stat().st_mtime_ns:raise ValueError('Index is stale')
-  reviews=read(manifest,{})['examples']
- except (OSError,ValueError,KeyError):reviews=[read(p,{}) for p in examples.glob('*/review.json')]
- for r in reviews:
-  if r.get('human_confirmed') and not r.get('deleted'):reviewed.add(r.get('event_id'))
+  stat=manifest.stat()
+  _check_manifest_fresh(examples,stat.st_mtime_ns)
+  identity=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+  reviewed=_manifest_reviewed_ids(manifest,identity)
+  _check_manifest_fresh(examples,stat.st_mtime_ns)
+ except (OSError,ValueError,KeyError):
+  reviewed=_reviewed_ids(read(p,{}) for p in examples.glob('*/review.json'))
  boundary=None
  if before:
   value=before.removeprefix('d:')
