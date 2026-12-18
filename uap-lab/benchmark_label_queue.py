@@ -1,11 +1,12 @@
 """Measure the first two server-side label queue pages on a synthetic outbox."""
+import argparse
 import hashlib
 import json
 import runpy
-import sys
 import tempfile
 import tracemalloc
 from contextlib import closing
+from math import ceil
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns, process_time_ns
@@ -64,7 +65,48 @@ def benchmark(data, count):
         cursor = expected['next_cursor']
 
 
-def benchmark_reviews(data, baseline):
+def benchmark_publication(data, versions, rows):
+    """Replace the manifest after each of the first two reads of a request."""
+    from unittest.mock import patch
+    root = data/'email-reviews'
+    manifest = root/'training-manifest.json'
+    for row in rows:
+        folder = root/'examples'/row['sample_id']
+        folder.mkdir()
+        (folder/'review.json').write_text(json.dumps(row))
+    original = Path.read_text
+    for trial in range(4):
+        results = {}
+        for name in versions if trial % 2 == 0 else reversed(versions):
+            # Stage three complete versions outside the timed request.
+            paths = [root/f'publication-{i}.tmp' for i in range(3)]
+            for i, path in enumerate(paths):
+                path.write_text(json.dumps(dict(updated_epoch=3*trial+i, examples=rows)))
+            paths[0].replace(manifest)
+            indexes = reviews = 0
+
+            def read(path, *args, **kwargs):
+                nonlocal indexes, reviews
+                value = original(path, *args, **kwargs)
+                if path == manifest:
+                    indexes += 1
+                    if indexes < len(paths):
+                        paths[indexes].replace(manifest)
+                elif path.name == 'review.json':
+                    reviews += 1
+                return value
+
+            with patch.object(Path, 'read_text', read):
+                start = perf_counter_ns()
+                results[name] = versions[name](data)
+                elapsed = (perf_counter_ns()-start)/1e6
+            print(f'{name} publication {elapsed:.2f} ms, {indexes} manifest reads, {reviews} review reads')
+            if name == 'current':
+                assert 2 <= indexes <= 3 and reviews == 0
+        assert results['current'] == results['base']
+
+
+def benchmark_reviews(data, baseline, publish=False, trials=16):
     """Compare a page after manifest publication and a second page on the same version."""
     root = data/'email-reviews'
     (root/'examples').mkdir(parents=True)
@@ -78,8 +120,10 @@ def benchmark_reviews(data, baseline):
 
     manifests = [payload(0), payload(1)]
     versions = {'base': baseline, 'current': label_queue.listing}
+    if publish:
+        return benchmark_publication(data, versions, json.loads(manifests[0])['examples'])
     samples = {(name, page): [] for name in versions for page in (1, 2)}
-    for trial in range(17):
+    for trial in range(trials+1):
         temp = root/'training-manifest.tmp'
         temp.write_text(manifests[trial % 2])
         temp.replace(root/'training-manifest.json')
@@ -99,15 +143,23 @@ def benchmark_reviews(data, baseline):
         assert results['current'] == results['base']
     for (name, page), pairs in samples.items():
         for unit, values in zip(('wall', 'CPU'), zip(*pairs)):
-            print(f'{name} page {page} {unit} median {median(values):.2f} ms '
+            p95 = sorted(values)[ceil(.95*len(values))-1]
+            print(f'{name} page {page} {unit} median {median(values):.2f} ms, p95 {p95:.2f} ms '
                   f'({min(values):.2f}–{max(values):.2f})')
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('baseline', nargs='?', help='label_queue.py to compare against')
+    parser.add_argument('--publish', action='store_true', help='force two replacements during each lookup')
+    parser.add_argument('--pairs', type=int, default=16, help='ordinary comparison pairs after warmup')
+    args = parser.parse_args()
+    if args.pairs < 1 or (args.publish and not args.baseline):
+        parser.error('Use a positive pair count and supply a baseline for --publish')
     with tempfile.TemporaryDirectory() as directory:
         count = 20000
-        if len(sys.argv) > 1:
+        if args.baseline:
             data = fixture(Path(directory), count, media_count=400)
-            benchmark_reviews(data, runpy.run_path(sys.argv[1])['listing'])
+            benchmark_reviews(data, runpy.run_path(args.baseline)['listing'], args.publish, args.pairs)
         else:
             benchmark(fixture(Path(directory), count), count)

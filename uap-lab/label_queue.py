@@ -58,22 +58,38 @@ def _manifest_reviewed_ids(manifest,identity):
  # Keep only event IDs for one manifest version. Failed reads must retry.
  return _reviewed_ids(read(manifest,{})['examples'])
 
+def _listing_reviewed_ids(data):
+ import fcntl
+ from email_training import current_review_index
+ root=data/'email-reviews';manifest=root/'training-manifest.json';examples=root/'examples'
+ def snapshot():
+  stat=manifest.stat()
+  _check_manifest_fresh(examples,stat.st_mtime_ns)
+  return stat,_manifest_reviewed_ids(manifest,_manifest_identity(stat))
+
+ # Editing an existing sample replaces the manifest without touching examples.
+ try:
+  for _ in range(2):
+   stat,reviewed=snapshot()
+   _check_manifest_fresh(examples,stat.st_mtime_ns)
+   if _manifest_identity(manifest.stat())==_manifest_identity(stat):return reviewed
+ except (OSError,ValueError,KeyError):pass
+
+ # Wait out publication before deciding the index needs recovery. Keep the
+ # shared lock during recovery so samples cannot come from different commits.
+ batch=current_review_index(data)
+ if batch is not None:return _reviewed_ids(batch)
+ try:lock=(root/'review.lock').open('a')
+ except FileNotFoundError:return frozenset()
+ with lock:
+  fcntl.flock(lock,fcntl.LOCK_SH)
+  try:return snapshot()[1]
+  except (OSError,ValueError,KeyError):
+   return _reviewed_ids(read(p,{}) for p in examples.glob('*/review.json'))
+
 def detections(data,before='',limit=100,include_obsolete=False):
  data=Path(data);limit=max(1,min(100,int(limit)))
- manifest=data/'email-reviews/training-manifest.json';examples=data/'email-reviews/examples'
- try:
-  # Editing an existing sample replaces the manifest without touching the
-  # examples directory. Retry once before falling back to individual reviews.
-  for _ in range(2):
-   stat=manifest.stat()
-   _check_manifest_fresh(examples,stat.st_mtime_ns)
-   identity=_manifest_identity(stat)
-   reviewed=_manifest_reviewed_ids(manifest,identity)
-   _check_manifest_fresh(examples,stat.st_mtime_ns)
-   if _manifest_identity(manifest.stat())==identity:break
-  else:raise ValueError('Manifest changed during both lookups')
- except (OSError,ValueError,KeyError):
-  reviewed=_reviewed_ids(read(p,{}) for p in examples.glob('*/review.json'))
+ reviewed=_listing_reviewed_ids(data)
  boundary=None
  if before:
   value=before.removeprefix('d:')

@@ -106,6 +106,41 @@ class QueueTests(unittest.TestCase):
  def test_warm_pagination_during_review_restoration(self):
   self._check_warm_pagination(restore=True)
 
+ def test_repeated_publication_keeps_two_samples_in_one_snapshot(self):
+  import fcntl
+  from concurrent.futures import ThreadPoolExecutor
+  from email_training import store_review
+  key=f'{3:032x}';root=self.data/'email-reviews';manifest=root/'training-manifest.json'
+  def save(sample,stamp,deleted=False):
+   record=dict(event_id=key,sample_id=sample,reviewed_epoch=stamp,source='test',
+               message_id=str(stamp),human_confirmed=True,label='not_anomalous',deleted=deleted)
+   store_review(self.data,record,self.crop)
+  save('a'*32,1);save('b'*32,2)
+  first,second=[p.parent.name for p in (root/'examples').glob('*/review.json')]
+  original=label_queue.read;reads=[]
+  def read(path,default=None):
+   result=original(path,default)
+   if path==manifest:
+    reads.append(path)
+    # Invalidate both optimistic reads while keeping the second sample active.
+    if len(reads)==1:writer.submit(save,first,3,True).result(timeout=5)
+    if len(reads)==2:writer.submit(save,second,4).result(timeout=5)
+    if len(reads)==3:
+     with (root/'review.lock').open('a') as lock,self.assertRaises(BlockingIOError):
+      fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+   elif path.name=='review.json':
+    reads.append(path)
+    if path.parent.name==first:
+     # An unlocked scan sees both deleted, though no publication says so.
+     writer.submit(save,first,5).result(timeout=5)
+     writer.submit(save,second,6,True).result(timeout=5)
+   return result
+  with ThreadPoolExecutor(max_workers=1) as writer,unittest.mock.patch.object(label_queue,'read',read):
+   page=label_queue.listing(self.data)
+  self.assertEqual([row['id'] for row in page['items']],[f'{i:032x}' for i in (2,1)])
+  self.assertLessEqual(len(reads),3)
+  self.assertEqual(set(reads),{manifest})
+
  def test_listing_retries_failed_manifest_and_bypasses_cache_for_newer_examples(self):
   root=self.data/'email-reviews';examples=root/'examples';manifest=root/'training-manifest.json'
   key=f'{3:032x}';folder=examples/key;folder.mkdir(parents=True)
