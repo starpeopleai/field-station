@@ -34,6 +34,24 @@ class ManualRecordingsTests(unittest.TestCase):
    row=listing(self.data,self.station)['items'][0]
    self.assertEqual(row['label'],'anomalous');self.assertTrue(row['human_reviewed'])
    self.assertEqual(bool(row['archive_url']),state=='verified')
+ def test_manifest_archive_precedence_and_public_fields(self):
+  sid='20261109T055133Z-704e15';folder=self.add(sid)
+  path=folder/'manifest.json';manifest=json.loads(path.read_text())
+  (folder/'manual-internet-archive.json').write_text(json.dumps(
+   dict(state='verified',url='https://archive.org/details/receipt')))
+  job=self.station/'manual-archive-uploads'/sid/'job.json'
+  job.parent.mkdir(parents=True);job.write_text('{"state":"uploading"}')
+  original=listing(self.data,self.station)['items'][0]
+  self.assertEqual(original['upload_state'],'uploading')
+  self.assertEqual(original['archive_url'],'https://archive.org/details/receipt')
+  manifest['internet_archive']=dict(state='cleaned',verified_at=11,
+   url='https://archive.org/details/manifest',files=['internal'])
+  path.write_text(json.dumps(manifest))
+  self.assertEqual(listing(self.data,self.station)['items'][0],
+                   dict(original,upload_state='cleaned',archive_url='https://archive.org/details/manifest'))
+  manifest['internet_archive']['url']='https://example.invalid/details/manifest'
+  path.write_text(json.dumps(manifest))
+  self.assertIsNone(listing(self.data,self.station)['items'][0]['archive_url'])
  def test_pin_moves_older_recording_across_pages_and_unpin_restores_order(self):
   from review_pins import update
   ids=['20261109T055133Z-704e15','20261109T055847Z-dbe797','20261109T061521Z-5f76f6']
@@ -52,6 +70,40 @@ class ManualRecordingsTests(unittest.TestCase):
   second=listing(self.data,self.station,before=first['next_cursor'],limit=1)
   self.assertEqual(first['total'],2);self.assertNotEqual(first['items'][0]['id'],second['items'][0]['id'])
   self.assertIsNone(second['next_cursor'])
+ def test_only_selected_cards_read_details_after_filter_pins_and_cursor(self):
+  import manual_recordings
+  from unittest.mock import patch
+  ids=[f'20261109T055133Z-{i:06x}' for i in range(5)]
+  folders=[self.add(sid) for sid in ids]
+  (self.data/'review-pins.json').write_text(json.dumps({'manual:'+ids[1]:9}))
+  # Tie the two unpinned recordings inside the last included second.
+  for folder in folders[2:4]:
+   path=folder/'manifest.json'
+   path.write_text(json.dumps(dict(json.loads(path.read_text()),started_epoch=4.75)))
+  def page(before=''):
+   return listing(self.data,self.station,before,1,captured_from=2,captured_to=4)
+  first=page()
+  self.assertEqual(first['items'][0]['session_id'],ids[1])
+  self.assertEqual(first['items'][0]['pinned_at'],9)
+  with patch.object(manual_recordings,'read',wraps=manual_recordings.read) as read:
+   second=page(first['next_cursor'])
+  self.assertEqual(second['total'],3)
+  self.assertEqual(second['counts'],{'manual_recordings':3})
+  self.assertEqual(second['items'][0]['session_id'],ids[3])
+  self.assertEqual(second['items'][0]['created'],4.75)
+  self.assertCountEqual([call.args[0] for call in read.call_args_list],
+   [self.data/'live/manual-sessions.json']+[folder/'manifest.json' for folder in folders]+
+   [folders[3]/'manual-archive-approval.json',folders[3]/'manual-internet-archive.json',
+    self.station.resolve()/'manual-archive-uploads'/ids[3]/'job.json'])
+  (folders[3]/'video.mp4').unlink()
+  (folders[3]/'manual-archive-approval.json').write_text(json.dumps(
+   dict(session_id=ids[3],human_confirmed=True,classification='not_anomalous')))
+  updated=page(first['next_cursor'])['items'][0]
+  self.assertIsNone(updated['video_url'])
+  self.assertEqual(updated['label'],'not_anomalous')
+  last=page(second['next_cursor'])
+  self.assertEqual(last['items'][0]['session_id'],ids[2])
+  self.assertIsNone(last['next_cursor'])
  def test_removed_manifest_and_invalid_ids_are_not_links(self):
   self.records=[{'session_id':'../../secret'},{'session_id':'20261109T055133Z-704e15'}]
   (self.data/'live/manual-sessions.json').write_text(json.dumps(self.records))
