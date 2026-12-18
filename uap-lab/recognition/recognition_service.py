@@ -43,6 +43,22 @@ def read_index(folder,offset):
   if offset:raise # An existing journal disappearing is not normal startup.
   return b'',0,b'' # New capture generation can precede its first closed segment.
 
+def initial_segment(folder,start_segment):
+ """Return the requested complete entry and its byte offset for the first checkpoint."""
+ chosen=0 if start_segment is None else start_segment
+ with (folder/'segments-index.jsonl').open('rb') as index:
+  # Negative positions count from the last complete entry. Only those
+  # requests need to scan the tail before locating the starting position.
+  if chosen<0:
+   chosen+=sum(1 for line in index if line.endswith(b'\n'))
+   if chosen<0:raise IndexError('list index out of range')
+   index.seek(0)
+  for position,line in enumerate(index):
+   if position==chosen:
+    if line.endswith(b'\n'):return json.loads(line),index.tell()-len(line)
+    break
+ raise ValueError('Requested initial segment unavailable')
+
 def run(config,output,stop,start_segment=None,stop_segment=None):
  output.mkdir(parents=True,exist_ok=True);root=Path(config['spool']);policy=read(Path(config['policy']));base_policy=policy;cv2.setNumThreads(int(config.get('motion_threads',2)))
  from sustained_motion import SustainedMotion
@@ -60,9 +76,9 @@ def run(config,output,stop,start_segment=None,stop_segment=None):
   from model_transition import transition
   state=transition(state,policy,config);store.commit(state,background).result()
  if state is None:
-  generation=read(root/'active.json')['generation'];folder=root/generation;lines=(folder/'segments-index.jsonl').read_bytes().splitlines(keepends=True);complete=[line for line in lines if line.endswith(b'\n')];chosen=0 if start_segment is None else start_segment
-  if chosen>=len(complete):raise ValueError('Requested initial segment unavailable')
-  entry=json.loads(complete[chosen]);offset=sum(map(len,complete[:chosen]));state=dict(generation=generation,offset=offset,last_sequence=None,last_pts=None,frames=0,proposals=0,model=policy['version'],coverage_start_pts=entry['start'],coverage_first_sequence=None,tracks={},track_serial=0,source_timestamp_gaps=0)
+  generation=read(root/'active.json')['generation'];folder=root/generation
+  entry,offset=initial_segment(folder,start_segment)
+  state=dict(generation=generation,offset=offset,last_sequence=None,last_pts=None,frames=0,proposals=0,model=policy['version'],coverage_start_pts=entry['start'],coverage_first_sequence=None,tracks={},track_serial=0,source_timestamp_gaps=0)
   store.commit(state,None).result()
  if config.get('event_owner') and stop_segment is None:
   from recognition_events import EventSink
