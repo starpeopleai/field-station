@@ -45,15 +45,21 @@ def _detail_regions(changed, region):
     height, width = mask.shape
     top, left = region[0].start, region[1].start
     longer = 1 if width >= height else 0
-    for axis in (longer, 1-longer):
-        mid = mask.shape[axis] // 2
+    splits = [(axis, mask.shape[axis] // 2) for axis in (longer, 1-longer)]
+    # A central target can block both midpoints. Probe two more row
+    # gaps only when even a quarter is substantial. Separate row ranges
+    # can also be labeled independently in native order.
+    quarter = height // 4
+    if quarter * width >= _MIN_SPLIT_SAVINGS:
+        splits.extend(((0, quarter), (0, height-quarter)))
+    for index, (axis, mid) in enumerate(splits):
         if mid <= _DETAIL_PAD:
             break
-        if axis != longer:
-            # Avoid a second bounding-box scan on dense exposure changes.
+        if index:
+            # Avoid repeated bounding-box scans on dense exposure changes.
             band = slice(mid-_DETAIL_PAD, mid+_DETAIL_PAD)
             if cv2.hasNonZero(mask[:, band] if axis == 1 else mask[band]):
-                break
+                continue
         if axis == 1:
             first = _padded_region(mask[:, :mid], left, top)
             second = _padded_region(mask[:, mid:], left+mid, top)

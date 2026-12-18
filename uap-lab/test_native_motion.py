@@ -454,6 +454,30 @@ class MotionTests(unittest.TestCase):
     self.assertEqual(local.last_pts,.06)
     np.testing.assert_array_equal(local.background,full.background)
 
+ def test_large_region_with_both_midpoints_occupied_uses_clear_row_gap(self):
+  base=np.full((1080,1920),100,np.uint8)
+  for block_upper_gap in (False,True):
+   with self.subTest(block_upper_gap=block_upper_gap):
+    frame=base.copy()
+    # The center target crosses both midlines. Include adjacent scan
+    # lines in the upper group and a clipped target at the far corner.
+    targets=[(0,11),(40,10),(956,536),(1912,1072)]
+    if block_upper_gap:targets.append((320,268))
+    for x,y in targets:frame[y:y+8,x:x+8]=33
+    frame.flags.writeable=False
+    local,full=NativeMotion(),NativeMotion()
+    for detector in (local,full):detector.update(base,0)
+    with patch('native_motion._MIN_SPLIT_SAVINGS',frame.size+1):
+     expected=full.update(frame,.06)
+    self.assertEqual(len(expected[0]),len(targets))
+    with patch.object(cv2,'GaussianBlur',wraps=cv2.GaussianBlur) as blur, \
+         patch.object(cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as label:
+     self.assertEqual(local.update(frame,.06),expected)
+    self.assertEqual(local.last_pts,.06)
+    np.testing.assert_array_equal(local.background,full.background)
+    self.assertLess(sum(call.args[0].size for call in blur.call_args_list),frame.size//2)
+    self.assertLess(sum(call.args[0].size for call in label.call_args_list),frame.size//2)
+
  def test_split_bands_crop_sparse_detail_before_labeling(self):
   base=np.full((1080,1920),120,np.uint8)
   for delta,targets,limit in [(20,(),230400),
