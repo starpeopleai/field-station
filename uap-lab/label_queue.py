@@ -47,15 +47,70 @@ def _detection_row(root,key,release,include_obsolete,cleared_before):
               image_url='/api/label-queue/image?id='+key,frame_url='/api/label-queue/image?full=1&id='+key,review_url='/email-review?id='+key)
  return None
 
-def detections(data,before='',limit=100,include_obsolete=False):
- data=Path(data);limit=max(1,min(100,int(limit)));reviewed=set()
- manifest=data/'email-reviews/training-manifest.json';examples=data/'email-reviews/examples'
+def _reviewed_ids(records):
+ return frozenset(r.get('event_id') for r in records if r.get('human_confirmed') and not r.get('deleted'))
+
+def _manifest_identity(stat):
+ return (stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+
+def _manifest_rows(manifest):
+ value=read(manifest,{})
+ rows=value.get('examples') if isinstance(value,dict) else None
+ if not isinstance(rows,list) or any(not isinstance(r,dict) or not isinstance(r.get('event_id'),str) for r in rows):
+  raise ValueError('Invalid review index')
+ return rows
+
+def _check_listing_fresh(root,mtime_ns):
+ # Replacing an existing review leaves the examples directory unchanged.
+ # Pending markers precede the save and history receipts precede publication.
+ _check_manifest_fresh(root/'examples',mtime_ns)
  try:
-  if examples.stat().st_mtime_ns>manifest.stat().st_mtime_ns:raise ValueError('Index is stale')
-  reviews=read(manifest,{})['examples']
- except (OSError,ValueError,KeyError):reviews=[read(p,{}) for p in examples.glob('*/review.json')]
- for r in reviews:
-  if r.get('human_confirmed') and not r.get('deleted'):reviewed.add(r.get('event_id'))
+  if (root/'history').stat().st_mtime_ns>mtime_ns:raise ValueError('Unpublished receipt')
+ except FileNotFoundError:pass
+ try:
+  with os.scandir(root/'pending-index') as entries:
+   if any(e.name.endswith('.json') for e in entries):raise ValueError('Pending review')
+ except FileNotFoundError:pass
+
+@lru_cache(maxsize=1)
+def _manifest_reviewed_ids(manifest,identity):
+ # Keep only event IDs for one manifest version. Failed reads must retry.
+ return _reviewed_ids(_manifest_rows(manifest))
+
+def _listing_reviewed_ids(data):
+ import fcntl
+ from email_training import current_review_index
+ root=data/'email-reviews';manifest=root/'training-manifest.json';examples=root/'examples'
+ def snapshot():
+  stat=manifest.stat()
+  _check_listing_fresh(root,stat.st_mtime_ns)
+  return stat,_manifest_reviewed_ids(manifest,_manifest_identity(stat))
+
+ # Retry a completed publication. An interrupted one can leave the same
+ # manifest in place, so check for outstanding writes even on a cache hit.
+ try:
+  for _ in range(2):
+   stat,reviewed=snapshot()
+   if _manifest_identity(manifest.stat())!=_manifest_identity(stat):continue
+   _check_listing_fresh(root,stat.st_mtime_ns)
+   return reviewed
+ except (OSError,ValueError,KeyError):pass
+
+ # Wait out publication before deciding the index needs recovery. Keep the
+ # shared lock during recovery so samples cannot come from different commits.
+ batch=current_review_index(data)
+ if batch is not None:return _reviewed_ids(batch)
+ try:lock=(root/'review.lock').open('a')
+ except FileNotFoundError:return frozenset()
+ with lock:
+  fcntl.flock(lock,fcntl.LOCK_SH)
+  try:return snapshot()[1]
+  except (OSError,ValueError,KeyError):
+   return _reviewed_ids(read(p,{}) for p in examples.glob('*/review.json'))
+
+def detections(data,before='',limit=100,include_obsolete=False):
+ data=Path(data);limit=max(1,min(100,int(limit)))
+ reviewed=_listing_reviewed_ids(data)
  boundary=None
  if before:
   value=before.removeprefix('d:')
@@ -270,8 +325,7 @@ def _check_manifest_fresh(examples,mtime_ns):
 def _manifest_samples(manifest,mtime_ns,identity,requested):
  # Repeated polls of the same cards only need the sample IDs. Never cache
  # labels, deletions or receipts, and let failed reads retry on the next poll.
- records=read(manifest,{})['examples']
- # A save during the read makes even malformed rows irrelevant.
+ records=_manifest_rows(manifest)
  _check_manifest_fresh(manifest.parent/'examples',mtime_ns)
  return _sample_ids(records,requested)
 

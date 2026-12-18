@@ -42,6 +42,205 @@ class QueueTests(unittest.TestCase):
   label_queue.label(self.data,dict(id=first['items'][0]['id'],label='anomalous',request_id='a'*32))
   next_page=label_queue.listing(self.data,before=first['next_cursor'],limit=1)
   self.assertEqual(next_page['items'][0]['id'],f'{2:032x}')
+ def test_pages_share_reviewed_ids_but_recheck_delivery_and_manifest_replacement(self):
+  root=self.data/'email-reviews';(root/'examples').mkdir(parents=True)
+  manifest=root/'training-manifest.json'
+  first,second,third=[f'{i:032x}' for i in (1,2,3)]
+  def payload(key):
+   return json.dumps(dict(examples=[dict(event_id=key,sample_id='a'*32,human_confirmed=True),
+                                    dict(event_id=second,human_confirmed=True,deleted=True),
+                                    dict(event_id=third,human_confirmed=False)]))
+  manifest.write_text(payload(first))
+  stamp=manifest.stat().st_mtime_ns
+  with unittest.mock.patch.object(label_queue,'read',wraps=label_queue.read) as read:
+   page=label_queue.listing(self.data,limit=1)
+   self.assertEqual(page['items'][0]['id'],third)
+   rest=label_queue.listing(self.data,before=page['next_cursor'])
+   self.assertEqual([r['id'] for r in rest['items']],[second])
+   (self.root/'notifications/outbox'/third/'delivery.json').write_text('{"state":"expired"}')
+   self.assertEqual([r['id'] for r in label_queue.listing(self.data)['items']],[second])
+   self.assertEqual(sum(call.args[0]==manifest for call in read.call_args_list),1)
+   replacement=manifest.with_suffix('.tmp');replacement.write_text(payload(second))
+   os.utime(replacement,ns=(stamp,stamp));replacement.replace(manifest)
+   self.assertEqual([r['id'] for r in label_queue.listing(self.data)['items']],[first])
+   self.assertEqual(sum(call.args[0]==manifest for call in read.call_args_list),2)
+
+ def _check_warm_pagination(self,restore):
+  from email_review import remove_review
+  key=f'{3:032x}'
+  def save(request):
+   label_queue.label(self.data,dict(id=key,label='not_anomalous',request_id=request))
+  def remove():
+   remove_review(self.data,dict(id=key,sample_id=key))
+  save('a'*32)
+  if restore:remove()
+  warm=label_queue.listing(self.data)
+  self.assertEqual(warm['total'],3 if restore else 2)
+
+  # Publish a change to an existing sample after the reader takes its stat.
+  manifest=self.data/'email-reviews/training-manifest.json'
+  original=Path.stat
+  changed=False
+  def stat(path,*args,**kwargs):
+   nonlocal changed
+   result=original(path,*args,**kwargs)
+   if path==manifest and not changed:
+    changed=True
+    if restore:save('b'*32)
+    else:remove()
+   return result
+  with unittest.mock.patch.object(Path,'stat',stat):
+   page=label_queue.listing(self.data,limit=1)
+  self.assertTrue(changed)
+  ids=[]
+  for _ in range(3):
+   ids.extend(row['id'] for row in page['items'])
+   if not page['next_cursor']:break
+   page=label_queue.listing(self.data,before=page['next_cursor'],limit=1)
+  else:self.fail('Pagination did not finish')
+  self.assertEqual(ids,[f'{i:032x}' for i in ((2,1) if restore else (3,2,1))])
+
+ def test_warm_pagination_during_review_removal(self):
+  self._check_warm_pagination(restore=False)
+
+ def test_warm_pagination_during_review_restoration(self):
+  self._check_warm_pagination(restore=True)
+
+ def _check_interrupted_publication(self,journal,restore,mode):
+  import fcntl
+  from email_training import store_review
+  data=self.root/f'{journal}-{restore}-{mode}';root=data/'email-reviews'
+  manifest=root/'training-manifest.json';pending=root/'pending-index'
+  if journal:
+   pending.mkdir(parents=True);(pending/'enabled').touch()
+  item=dict(kind='detection',id=f'{3:032x}');sample='a'*32
+  def save(stamp,deleted):
+   row=dict(event_id=item['id'],sample_id=sample,reviewed_epoch=stamp,source='test',
+            message_id=str(stamp),human_confirmed=True,label='not_anomalous',deleted=deleted)
+   store_review(data,row,self.crop)
+  save(1,restore)
+  original=manifest.read_bytes();stamp=manifest.stat().st_mtime_ns
+  replace=Path.replace
+  def interrupt(path,target):
+   if target==manifest:raise OSError('publication interrupted')
+   return replace(path,target)
+  def update():
+   with unittest.mock.patch.object(Path,'replace',interrupt),self.assertRaisesRegex(OSError,'publication interrupted'):
+    save(2,not restore)
+   self.assertEqual(len(list((root/'history').glob('*.json'))),2)
+   # Isolate each recovery signal, even on filesystems with coarse timestamps.
+   receipt_stamp=stamp if journal else stamp+10**9
+   os.utime(root/'history',ns=(receipt_stamp,receipt_stamp))
+  if mode=='warm':
+   self.assertEqual(label_queue.listing(data)['total'],3 if restore else 2)
+   update()
+  read=label_queue.read;first=True;locked=[]
+  def during_read(path,default=None):
+   nonlocal first
+   if path==manifest and first and mode!='warm':
+    first=False
+    update()
+    if mode=='retry':return default  # read() on a transient I/O failure
+   if path.name=='review.json':
+    with (root/'review.lock').open('a') as lock:
+     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+     except BlockingIOError:locked.append(path)
+   return read(path,default)
+  with unittest.mock.patch.object(label_queue,'read',during_read):
+   page=label_queue.listing(data)
+  status=label_queue.review_status(data,[item])
+  self.assertEqual(status['reviewed'],[item] if restore else [])
+  self.assertEqual(item['id'] in [r['id'] for r in page['items']],not status['reviewed'])
+  self.assertIn(root/'examples'/sample/'review.json',locked)
+  self.assertEqual(manifest.read_bytes(),original)
+  self.assertEqual((pending/(sample+'.json')).exists(),journal)
+
+ def test_interrupted_publication(self):
+  for mode in ('retry','warm','during'):
+   for journal in (False,True):
+    for restore in (False,True):
+     with self.subTest(mode=mode,journal=journal,restore=restore):
+      self._check_interrupted_publication(journal,restore,mode)
+
+ def test_malformed_manifest_recovers_authoritative_review(self):
+  root=self.data/'email-reviews';manifest=root/'training-manifest.json'
+  item=dict(kind='detection',id=f'{3:032x}')
+  record=dict(event_id=item['id'],sample_id='a'*32,human_confirmed=True,label='anomalous')
+  folder=root/'examples'/record['sample_id'];folder.mkdir(parents=True)
+  (folder/'review.json').write_text(json.dumps(record))
+  for value in (None,[],dict(examples=None),dict(examples={}),dict(examples=[None]),dict(examples=[dict(event_id=[])])):
+   with self.subTest(value=value):
+    manifest.write_text(json.dumps(value))
+    self.assertEqual([r['id'] for r in label_queue.listing(self.data)['items']],[f'{i:032x}' for i in (2,1)])
+    self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='anomalous')])
+
+ def test_repeated_publication_keeps_two_samples_in_one_snapshot(self):
+  import fcntl
+  from concurrent.futures import ThreadPoolExecutor
+  from email_training import store_review
+  key=f'{3:032x}';root=self.data/'email-reviews';manifest=root/'training-manifest.json'
+  def save(sample,stamp,deleted=False):
+   record=dict(event_id=key,sample_id=sample,reviewed_epoch=stamp,source='test',
+               message_id=str(stamp),human_confirmed=True,label='not_anomalous',deleted=deleted)
+   store_review(self.data,record,self.crop)
+  save('a'*32,1);save('b'*32,2)
+  first,second=[p.parent.name for p in (root/'examples').glob('*/review.json')]
+  original=label_queue.read;reads=[]
+  def read(path,default=None):
+   result=original(path,default)
+   if path==manifest:
+    reads.append(path)
+    # Invalidate both optimistic reads while keeping the second sample active.
+    if len(reads)==1:writer.submit(save,first,3,True).result(timeout=5)
+    if len(reads)==2:writer.submit(save,second,4).result(timeout=5)
+    if len(reads)==3:
+     with (root/'review.lock').open('a') as lock,self.assertRaises(BlockingIOError):
+      fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+   elif path.name=='review.json':
+    reads.append(path)
+    if path.parent.name==first:
+     # An unlocked scan sees both deleted, though no publication says so.
+     writer.submit(save,first,5).result(timeout=5)
+     writer.submit(save,second,6,True).result(timeout=5)
+   return result
+  with ThreadPoolExecutor(max_workers=1) as writer,unittest.mock.patch.object(label_queue,'read',read):
+   page=label_queue.listing(self.data)
+  self.assertEqual([row['id'] for row in page['items']],[f'{i:032x}' for i in (2,1)])
+  self.assertLessEqual(len(reads),3)
+  self.assertEqual(set(reads),{manifest})
+
+ def test_listing_retries_failed_manifest_and_bypasses_cache_for_newer_examples(self):
+  root=self.data/'email-reviews';examples=root/'examples';manifest=root/'training-manifest.json'
+  key=f'{3:032x}';folder=examples/key;folder.mkdir(parents=True)
+  record=dict(event_id=key,human_confirmed=True)
+  manifest.write_text(json.dumps(dict(examples=[record])))
+  original=label_queue.read
+  def failed(path,default=None):
+   return default if path==manifest else original(path,default)
+  with unittest.mock.patch.object(label_queue,'read',side_effect=failed):
+   self.assertEqual(label_queue.listing(self.data)['total'],3)
+  self.assertEqual(label_queue.listing(self.data)['total'],2)
+  stamp=manifest.stat().st_mtime_ns+10**9
+  os.utime(examples,ns=(stamp,stamp))
+  self.assertEqual(label_queue.listing(self.data)['total'],3)
+  (folder/'review.json').write_text(json.dumps(record))
+  self.assertEqual(label_queue.listing(self.data)['total'],2)
+
+ def test_listing_notices_review_saved_during_manifest_read(self):
+  root=self.data/'email-reviews';examples=root/'examples';manifest=root/'training-manifest.json'
+  examples.mkdir(parents=True);manifest.write_text('{"examples":[]}')
+  key=f'{3:032x}';original=label_queue.read
+  def save_during_read(path,default=None):
+   result=original(path,default)
+   if path==manifest:
+    folder=examples/('a'*32);folder.mkdir()
+    (folder/'review.json').write_text(json.dumps(dict(event_id=key,human_confirmed=True)))
+    stamp=manifest.stat().st_mtime_ns+10**9
+    os.utime(examples,ns=(stamp,stamp))
+   return result
+  with unittest.mock.patch.object(label_queue,'read',side_effect=save_during_read):
+   self.assertNotIn(key,[row['id'] for row in label_queue.listing(self.data)['items']])
+
  def test_queue_reads_each_candidate_file_once_per_request(self):
   hidden,visible,expired=[self.root/'notifications/outbox'/f'{i:032x}' for i in (1,2,3)]
   def set_review_only(target,value):
