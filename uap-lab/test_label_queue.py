@@ -106,6 +106,74 @@ class QueueTests(unittest.TestCase):
  def test_warm_pagination_during_review_restoration(self):
   self._check_warm_pagination(restore=True)
 
+ def _check_interrupted_publication(self,journal,restore,mode):
+  import fcntl
+  from email_training import store_review
+  data=self.root/f'{journal}-{restore}-{mode}';root=data/'email-reviews'
+  manifest=root/'training-manifest.json';pending=root/'pending-index'
+  if journal:
+   pending.mkdir(parents=True);(pending/'enabled').touch()
+  item=dict(kind='detection',id=f'{3:032x}');sample='a'*32
+  def save(stamp,deleted):
+   row=dict(event_id=item['id'],sample_id=sample,reviewed_epoch=stamp,source='test',
+            message_id=str(stamp),human_confirmed=True,label='not_anomalous',deleted=deleted)
+   store_review(data,row,self.crop)
+  save(1,restore)
+  original=manifest.read_bytes();stamp=manifest.stat().st_mtime_ns
+  replace=Path.replace
+  def interrupt(path,target):
+   if target==manifest:raise OSError('publication interrupted')
+   return replace(path,target)
+  def update():
+   with unittest.mock.patch.object(Path,'replace',interrupt),self.assertRaisesRegex(OSError,'publication interrupted'):
+    save(2,not restore)
+   self.assertEqual(len(list((root/'history').glob('*.json'))),2)
+   # Isolate each recovery signal, even on filesystems with coarse timestamps.
+   receipt_stamp=stamp if journal else stamp+10**9
+   os.utime(root/'history',ns=(receipt_stamp,receipt_stamp))
+  if mode=='warm':
+   self.assertEqual(label_queue.listing(data)['total'],3 if restore else 2)
+   update()
+  read=label_queue.read;first=True;locked=[]
+  def during_read(path,default=None):
+   nonlocal first
+   if path==manifest and first and mode!='warm':
+    first=False
+    update()
+    if mode=='retry':return default  # read() on a transient I/O failure
+   if path.name=='review.json':
+    with (root/'review.lock').open('a') as lock:
+     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+     except BlockingIOError:locked.append(path)
+   return read(path,default)
+  with unittest.mock.patch.object(label_queue,'read',during_read):
+   page=label_queue.listing(data)
+  status=label_queue.review_status(data,[item])
+  self.assertEqual(status['reviewed'],[item] if restore else [])
+  self.assertEqual(item['id'] in [r['id'] for r in page['items']],not status['reviewed'])
+  self.assertIn(root/'examples'/sample/'review.json',locked)
+  self.assertEqual(manifest.read_bytes(),original)
+  self.assertEqual((pending/(sample+'.json')).exists(),journal)
+
+ def test_interrupted_publication(self):
+  for mode in ('retry','warm','during'):
+   for journal in (False,True):
+    for restore in (False,True):
+     with self.subTest(mode=mode,journal=journal,restore=restore):
+      self._check_interrupted_publication(journal,restore,mode)
+
+ def test_malformed_manifest_recovers_authoritative_review(self):
+  root=self.data/'email-reviews';manifest=root/'training-manifest.json'
+  item=dict(kind='detection',id=f'{3:032x}')
+  record=dict(event_id=item['id'],sample_id='a'*32,human_confirmed=True,label='anomalous')
+  folder=root/'examples'/record['sample_id'];folder.mkdir(parents=True)
+  (folder/'review.json').write_text(json.dumps(record))
+  for value in (None,[],dict(examples=None),dict(examples={}),dict(examples=[None]),dict(examples=[dict(event_id=[])])):
+   with self.subTest(value=value):
+    manifest.write_text(json.dumps(value))
+    self.assertEqual([r['id'] for r in label_queue.listing(self.data)['items']],[f'{i:032x}' for i in (2,1)])
+    self.assertEqual(label_queue.review_status(self.data,[item])['confirmed'],[dict(item,label='anomalous')])
+
  def test_repeated_publication_keeps_two_samples_in_one_snapshot(self):
   import fcntl
   from concurrent.futures import ThreadPoolExecutor

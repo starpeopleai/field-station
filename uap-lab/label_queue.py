@@ -53,10 +53,29 @@ def _reviewed_ids(records):
 def _manifest_identity(stat):
  return (stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
 
+def _manifest_rows(manifest):
+ value=read(manifest,{})
+ rows=value.get('examples') if isinstance(value,dict) else None
+ if not isinstance(rows,list) or any(not isinstance(r,dict) or not isinstance(r.get('event_id'),str) for r in rows):
+  raise ValueError('Invalid review index')
+ return rows
+
+def _check_listing_fresh(root,mtime_ns):
+ # Replacing an existing review leaves the examples directory unchanged.
+ # Pending markers precede the save and history receipts precede publication.
+ _check_manifest_fresh(root/'examples',mtime_ns)
+ try:
+  if (root/'history').stat().st_mtime_ns>mtime_ns:raise ValueError('Unpublished receipt')
+ except FileNotFoundError:pass
+ try:
+  with os.scandir(root/'pending-index') as entries:
+   if any(e.name.endswith('.json') for e in entries):raise ValueError('Pending review')
+ except FileNotFoundError:pass
+
 @lru_cache(maxsize=1)
 def _manifest_reviewed_ids(manifest,identity):
  # Keep only event IDs for one manifest version. Failed reads must retry.
- return _reviewed_ids(read(manifest,{})['examples'])
+ return _reviewed_ids(_manifest_rows(manifest))
 
 def _listing_reviewed_ids(data):
  import fcntl
@@ -64,15 +83,17 @@ def _listing_reviewed_ids(data):
  root=data/'email-reviews';manifest=root/'training-manifest.json';examples=root/'examples'
  def snapshot():
   stat=manifest.stat()
-  _check_manifest_fresh(examples,stat.st_mtime_ns)
+  _check_listing_fresh(root,stat.st_mtime_ns)
   return stat,_manifest_reviewed_ids(manifest,_manifest_identity(stat))
 
- # Editing an existing sample replaces the manifest without touching examples.
+ # Retry a completed publication. An interrupted one can leave the same
+ # manifest in place, so check for outstanding writes even on a cache hit.
  try:
   for _ in range(2):
    stat,reviewed=snapshot()
-   _check_manifest_fresh(examples,stat.st_mtime_ns)
-   if _manifest_identity(manifest.stat())==_manifest_identity(stat):return reviewed
+   if _manifest_identity(manifest.stat())!=_manifest_identity(stat):continue
+   _check_listing_fresh(root,stat.st_mtime_ns)
+   return reviewed
  except (OSError,ValueError,KeyError):pass
 
  # Wait out publication before deciding the index needs recovery. Keep the
@@ -304,8 +325,7 @@ def _check_manifest_fresh(examples,mtime_ns):
 def _manifest_samples(manifest,mtime_ns,identity,requested):
  # Repeated polls of the same cards only need the sample IDs. Never cache
  # labels, deletions or receipts, and let failed reads retry on the next poll.
- records=read(manifest,{})['examples']
- # A save during the read makes even malformed rows irrelevant.
+ records=_manifest_rows(manifest)
  _check_manifest_fresh(manifest.parent/'examples',mtime_ns)
  return _sample_ids(records,requested)
 
