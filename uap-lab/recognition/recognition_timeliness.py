@@ -245,11 +245,18 @@ def transition(a, b):
         (a.capture, b.capture, ("captured_frames", "last_frame_epoch", "last_pts_seconds",
                                "device_dropped_frames", "overwritten_frames")),
         (a.status, b.status, ("updated_epoch", "last_sequence", "last_pts_seconds", "durable_sequence",
-                             "frame_epoch", "run_frames")),
+                             "frame_epoch", "run_frames", "analyzed_frames")),
     ):
         for key in keys:
             if number(old.get(key)) and number(new.get(key)) and new[key] < old[key]:
                 return "reversed_" + key
+    if b.paired:
+        if (b.capture["captured_frames"] > a.capture["captured_frames"]
+                and b.capture["last_pts_seconds"] == a.capture["last_pts_seconds"]):
+            return "stagnant_capture_pts"
+        if (b.status["last_sequence"] > a.status["last_sequence"]
+                and b.status["last_pts_seconds"] == a.status["last_pts_seconds"]):
+            return "stagnant_analysis_pts"
     if b.status["updated_epoch"] == a.status["updated_epoch"]:
         return "repeat" if b.status == a.status else "conflicting_update"
     if b.status["updated_epoch"] - a.status["updated_epoch"] >= MAX_UPDATE_GAP:
@@ -292,7 +299,7 @@ def warning_step(previous, row, m, anchor):
         if not (step == "repeat" and row.paired and m["capture_age"] <= 3
                 and m["status_age"] < MAX_UPDATE_GAP):
             return "stale", None, None
-    if step.startswith("reversed_") or step == "conflicting_update":
+    if step.startswith(("reversed_", "stagnant_")) or step == "conflicting_update":
         return step, None, None
     if step == "repeat":
         return step, row, anchor
@@ -333,7 +340,9 @@ def replay(intervals):
             m["warning"] = step == "advance" and anchor is not None and m["updated_epoch"] - anchor >= 5
             outstanding = any(count(n) and n > 0 for n in (
                 m["analysis_gap"], m["durable_gap"], m["reported_backlog"]))
-            if previous is not None and step != "repeat" and outstanding:
+            # Fresh capture can add work while the recognition update repeats.
+            # An aged repeat can bridge votes but cannot refresh this evidence.
+            if previous is not None and m["freshness"] in ("fresh", "logged") and outstanding:
                 if g not in pending or m["updated_epoch"] >= pending[g]["updated_epoch"]:
                     pending[g] = {k: m[k] for k in (
                         "generation", "model", "updated_epoch", "last_sequence", "reported_backlog",

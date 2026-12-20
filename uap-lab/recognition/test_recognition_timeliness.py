@@ -73,6 +73,43 @@ class TimelinessTests(unittest.TestCase):
         rows[4]["h"]["last_frame_epoch"] -= 4
         self.assertFalse(run_rows(*rows, kind="stream")[-1]["warning"])
 
+    def test_incompatible_advances_break_warning_continuity(self):
+        for section, key, value in (
+            ("recognition", "last_pts_seconds", 35),
+            ("capture", "last_pts_seconds", 105),
+            ("recognition", "analyzed_frames", 1),
+        ):
+            with self.subTest(section=section, key=key):
+                rows = [poll(t, analyzed_frames=t) for t in range(100, 126, 5)]
+                rows[2][section][key] = value
+                results = run_rows(*rows)
+                self.assertEqual(results[2]["runtime"]["progress"], "advanced")
+                self.assertIsNone(results[2]["anchor_epoch"])
+                self.assertEqual(results[3]["step"], "initial")
+                self.assertEqual([r["warning"] for r in results], [False] * 5 + [True])
+
+    def test_fresh_repeats_update_outstanding_work_without_voting(self):
+        first = stream(100, last_sequence=200, durable_sequence=200,
+                       last_pts_seconds=100, backlog_frames=0)
+        rows = [first]
+        for t in range(101, 105):
+            row = stream(t)
+            row["s"] = first["s"]
+            rows.append(row)
+        rows.append(stream(105, generation="two"))
+        results = run_rows(*rows, kind="stream")
+        for r in results[1:-1]:
+            self.assertEqual(r["step"], "repeat")
+            self.assertFalse(r["warning"])
+            self.assertIsNone(r["anchor_epoch"])
+        self.assertEqual(results[-2]["freshness"], "stale")
+        prior, = results[-1]["unresolved"]
+        self.assertEqual(prior["generation"], "one")
+        self.assertEqual((prior["analysis_gap"], prior["durable_gap"]), (3, 3))
+        self.assertEqual(prior["pts_lag"], 3)
+        self.assertEqual(prior["status_age"], 3)
+        self.assertEqual(prior["reported_backlog"], 0)
+
     def test_stream_read_race_and_continuity(self):
         row = stream(100, updated_epoch=100.1)
         self.assertEqual(run_rows(row, kind="stream")[0]["freshness"], "fresh")
