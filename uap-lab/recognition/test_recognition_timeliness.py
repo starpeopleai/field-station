@@ -257,6 +257,125 @@ class TimelinessTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_analysis_must_fit_all_known_capture_positions(self):
+        for seq, pts in ((205, 40), (200, 40), (201, 100), (199, 101), (206, 104)):
+            with self.subTest(seq=seq, pts=pts):
+                results = run_rows(poll(100), poll(105),
+                                   poll(110, last_sequence=seq, last_pts_seconds=pts),
+                                   poll(115), poll(120), poll(125))
+                conflict = results[2]
+                self.assertFalse(conflict["warning"])
+                self.assertEqual(conflict["step"], "inconsistent_native_pts")
+                self.assertIsNone(conflict["anchor_epoch"])
+                self.assertEqual(conflict["unresolved"][0]["last_sequence"], 105)
+                self.assertEqual(results[3]["step"], "initial")
+                self.assertTrue(results[-1]["warning"])
+
+    def test_ack_must_fit_capture_analysis_and_prior_ack_history(self):
+        def acknowledged(t, seq, pts):
+            row = poll(t, last_sequence=t+100, last_pts_seconds=t)
+            row["ack"] = dict(generation="one", integrity_ok=True,
+                              last_sequence=seq, last_pts_seconds=pts)
+            return row
+
+        for seq, pts in ((100, 31), (104, 36), (200, 99), (201, 106)):
+            with self.subTest(seq=seq, pts=pts):
+                r = run_rows(poll(100), poll(105), acknowledged(110, seq, pts))[-1]
+                self.assertEqual(r["step"], "inconsistent_native_pts")
+                self.assertEqual(r["unresolved"][0]["last_sequence"], 105)
+        first = acknowledged(100, 95, 25)
+        # The new ack advances past the last one but contradicts the first
+        # analysis position. Neither the conflict nor a failed poll erases it.
+        rows = run_rows(first, acknowledged(105, 100, 30), {},
+                        acknowledged(115, 200, 99), acknowledged(120, 200, 100))
+        self.assertEqual(rows[-2]["unresolved"][0]["last_sequence"], 205)
+        self.assertEqual(rows[-1]["step"], "initial")
+
+    def test_ack_endpoint_survives_newer_checkpoints(self):
+        # A later zero-deficit sample has no outstanding work to retain,
+        # but its native positions still constrain independent review evidence.
+        rows = [poll(100)]
+        for t, seq, pts in ((105, 150, 75), (110, 160, 80)):
+            row = poll(t, lag=0, last_sequence=t+100, durable_sequence=t+100, backlog_frames=0)
+            row["ack"] = dict(generation="one", integrity_ok=True,
+                              last_sequence=seq, last_pts_seconds=pts)
+            rows.append(row)
+        review = dict(generation="one", sequence=150, reviewed_epoch=130, cutoff_epoch=140)
+        *_, bad, good = replay([observations("telemetry", rows),
+                                observations("review", dict(review, pts_seconds=74)),
+                                observations("review", dict(review, pts_seconds=75))])
+        self.assertEqual(bad["step"], "inconsistent")
+        self.assertIsNone(bad["progress_lower_bound"])
+        self.assertEqual(good["progress_lower_bound"], 50)
+
+    def test_review_pts_must_fit_generation_history_without_changing_it(self):
+        review = dict(generation="one", reviewed_epoch=160, cutoff_epoch=170)
+        cases = [(200, 99, None), (201, 100, None), (199, 101, None),
+                 (205, 104, None), (206, 105, None), (200, 100, 95),
+                 (201, 102, 96), (205, 105, 100), (206, 106, 101)]
+        intervals = [observations("telemetry", [poll(100), poll(105), {"unavailable": "offline"}])]
+        intervals.extend(observations("review", dict(review, sequence=seq, pts_seconds=pts))
+                         for seq, pts, _ in cases)
+        results = list(replay(intervals))
+        for result, (_, _, expected) in zip(results[3:], cases):
+            self.assertEqual(result["progress_lower_bound"], expected)
+            self.assertEqual(result["unresolved"], results[2]["unresolved"])
+
+    def test_generation_checks_span_collectors_and_models(self):
+        for kind, bad in (("stream", stream(110, analyzed_frames=105)),
+                          ("telemetry", poll(110, model="other", analyzed_frames=105)),
+                          ("stream", stream(110, model="other", analyzed_frames=205,
+                                            last_sequence=205)),
+                          ("stream", stream(110, analyzed_frames=110, durable_sequence=89))):
+            with self.subTest(kind=kind, bad=bad):
+                start = [poll(t, analyzed_frames=t) for t in (100, 105)]
+                results = list(replay([observations("telemetry", start),
+                                       observations(kind, [bad]),
+                                       observations("telemetry", {"unavailable": "offline"})]))
+                self.assertFalse(results[2]["warning"])
+                self.assertEqual(results[-1]["unresolved"][0]["last_sequence"], 105)
+
+    def test_sparse_projection_preserves_richer_counter_baseline(self):
+        first = stream(100, analyzed_frames=100, run_frames=50, frame_epoch=30)
+        middle = poll(105, model="other", analyzed_frames=105)
+        bad = stream(110, model="other", analyzed_frames=110, run_frames=50, frame_epoch=40)
+        good = stream(111, model="other", analyzed_frames=111, run_frames=61, frame_epoch=41)
+        results = list(replay([observations("stream", [first]),
+                               observations("telemetry", [middle]),
+                               observations("stream", [bad, good])]))
+        self.assertEqual([r["step"] for r in results],
+                         ["initial", "initial", "inconsistent_run_frames", "initial"])
+        self.assertEqual(results[2]["unresolved"][0]["last_sequence"], 105)
+
+    def test_restart_rebases_only_run_frames_and_requires_new_votes(self):
+        def sample(t, run):
+            return poll(t, run_frames=run, analyzed_frames=t)
+
+        rows = [sample(100, 90), sample(105, 95), poll(110, phase="recovering", run_frames=0)]
+        rows.extend(sample(t, t-110) for t in range(115, 155, 5))
+        results = run_rows(*rows, sample(155, 40), poll(160, generation="two"))
+        self.assertEqual(results[2]["unresolved"][0]["last_sequence"], 105)
+        self.assertEqual([r["step"] for r in results[3:-2]], ["initial"] + ["advance"] * 7)
+        self.assertEqual([r["warning"] for r in results[3:-2]], [False, False] + [True] * 6)
+        self.assertEqual(results[-2]["step"], "inconsistent_run_frames")
+        self.assertEqual(results[-1]["unresolved"][0]["last_sequence"], 150)
+
+    def test_restart_cannot_erase_generation_evidence(self):
+        start = poll(105, run_frames=95, analyzed_frames=105)
+        restart = poll(110, phase="recovering")
+        for changes in (dict(analyzed_frames=105), dict(durable_sequence=89),
+                        dict(last_sequence=205, analyzed_frames=205), dict(last_pts_seconds=35)):
+            bad = poll(115, run_frames=5, analyzed_frames=115)
+            bad["recognition"].update(changes)
+            results = run_rows(start, restart, bad, poll(120, generation="two"))
+            self.assertEqual(results[-1]["unresolved"][0]["last_sequence"], 105)
+        for interruption in ({"unavailable": "offline"}, poll(110, phase="capture_paused"),
+                             poll(110, phase="recovering", updated_epoch=106),
+                             poll(110, phase="recovering", error="unavailable"),
+                             poll(110, phase="recovering", generation="two")):
+            r = run_rows(start, interruption, poll(115, run_frames=5, analyzed_frames=115))[-1]
+            self.assertEqual(r["step"], "inconsistent_run_frames")
+
     def test_counter_conflicts_cannot_vote_or_replace_evidence(self):
         for key in ("analyzed_frames", "run_frames"):
             for value in (None, False, 104, 105, 107, math.nan, math.inf, "missing"):

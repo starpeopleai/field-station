@@ -19,6 +19,7 @@ Warnings describe source delay, never qualification, delivery or data loss.
 """
 
 import argparse
+from bisect import bisect_left
 from dataclasses import dataclass
 import json
 import math
@@ -263,41 +264,61 @@ def timestamp_conflict(old, new, steps):
     return not number(new) or new < old or (new == old) != (steps == 0)
 
 
-def incompatible(a, b):
-    """Validate movement against the last supported sample of this generation.
+def incompatible(a, b, restart_epoch):
+    """Validate common fields against a supported sample of this generation.
 
     Analysis counters count frames, not proposals. Within a run each native
     sequence step consumes one frame. Capture and durable writes have their
     own rates, so neither delta should be equated with analysis progress.
     """
     old, new = a.status, b.status
-    if b.kind != "deployment" and b.poll < a.poll:
+    if "deployment" not in (a.kind, b.kind) and b.poll < a.poll:
         return "reversed_poll"
     if new["updated_epoch"] < old["updated_epoch"]:
         return "reversed_updated_epoch"
-    if new["updated_epoch"] == old["updated_epoch"] and new != old:
-        return "conflicting_update"
+    if new["updated_epoch"] == old["updated_epoch"]:
+        if a.kind == b.kind and new != old:
+            return "conflicting_update"
+        if any(new[k] != old[k] for k in new.keys() & old.keys()):
+            return "conflicting_update"
     delta = new["last_sequence"] - old["last_sequence"]
     if delta < 0:
         return "reversed_last_sequence"
+    # A field disappearing from the same projection is a conflict. Across
+    # projections, require only fields the new collector actually supplies.
+    def comparable(key):
+        if key not in old:
+            return False
+        if key in new or a.kind == b.kind:
+            return True
+        if b.kind == "telemetry":
+            return key in ("analyzed_frames", "last_pts_seconds", "durable_sequence")
+        return b.kind in ("stream", "check")
+
     for key in ("run_frames", "analyzed_frames"):
-        if key in old and (key not in new or new[key] - old[key] != delta):
+        if not comparable(key):
+            continue
+        if key not in new:
+            return "inconsistent_" + key
+        if key == "run_frames" and restart_epoch is not None and old["updated_epoch"] < restart_epoch:
+            continue
+        if new[key] - old[key] != delta:
             return "inconsistent_" + key
     for key in ("last_pts_seconds", "frame_epoch"):
-        if key in old and timestamp_conflict(old[key], new.get(key), delta):
+        if comparable(key) and timestamp_conflict(old[key], new.get(key), delta):
             return "inconsistent_" + key
-    if count(old.get("durable_sequence")) and (
+    if comparable("durable_sequence") and count(old["durable_sequence"]) and (
             not count(new.get("durable_sequence")) or new["durable_sequence"] < old["durable_sequence"]):
         return "invalid_durable_sequence"
     first, last = mapping(a.raw.get("ack")), mapping(b.raw.get("ack"))
-    if first:
+    if first and (last or a.kind == b.kind or b.kind == "check"):
         if not last:
             return "missing_ack"
         advance = last["last_sequence"] - first["last_sequence"]
         p, q = first.get("last_pts_seconds"), last.get("last_pts_seconds")
         if advance < 0 or (number(p) and timestamp_conflict(p, q, advance)):
             return "invalid_ack_progress"
-    if b.paired:
+    if a.paired and b.paired:
         before, after = a.capture, b.capture
         frames = after["captured_frames"] - before["captured_frames"]
         if frames < 0:
@@ -309,6 +330,68 @@ def incompatible(a, b):
             if count(before.get(key)) and (not count(after.get(key)) or after[key] < before[key]):
                 return "invalid_" + key
     return None
+
+
+class GenerationEvidence:
+    """Preserve comparable fields and native positions across projections."""
+
+    def __init__(self):
+        self.references = {}
+        self.points = []
+        self.restart_epoch = None
+
+    def note_restart(self, row, m):
+        # A recovery status is a run boundary, never a progress measurement.
+        if (row.raw.get("error") or row.status.get("error") or m["ack_valid"] is False
+                or m["integrity_ok"] is False
+                or (row.paired and m["capture_generation"] != m["generation"])):
+            return
+        epoch = m["updated_epoch"]
+        if (m["freshness"] in ("fresh", "logged")
+                and (self.restart_epoch is None or epoch > self.restart_epoch)
+                and all(epoch > r.status["updated_epoch"] for r in self.references.values())):
+            self.restart_epoch = epoch
+
+    def fits(self, seq, pts):
+        # Native PTS is strictly ordered by sequence. Check both neighbours
+        # because analysis and acknowledgements may trail capture by many polls.
+        i = bisect_left(self.points, (seq,))
+        if i < len(self.points) and self.points[i][0] == seq:
+            return self.points[i][1] == pts
+        return ((i == 0 or self.points[i - 1][1] < pts)
+                and (i == len(self.points) or pts < self.points[i][1]))
+
+    def observe(self, row, m, previous):
+        if self.restart_epoch is not None and m["updated_epoch"] <= self.restart_epoch:
+            return "before_restart"
+        # Keep the last reference from each projection, but check against
+        # all of them. A sparse projection cannot erase a richer baseline.
+        for reference in self.references.values():
+            reason = incompatible(reference, row, self.restart_epoch)
+            if reason:
+                return reason
+        if (previous and previous.status["generation"] == m["generation"]
+                and previous is not self.references.get(previous.kind)):
+            # A stale repeat may bridge polls but cannot refresh evidence.
+            reason = incompatible(previous, row, self.restart_epoch)
+            if reason:
+                return reason
+        ack = m["ack"]
+        endpoints = [(m["last_sequence"], m["analysis_pts"]),
+                     (m["capture_sequence"], m["capture_pts"]),
+                     (ack.get("last_sequence"), ack.get("last_pts_seconds"))]
+        points = [(seq, pts) for seq, pts in endpoints if count(seq) and number(pts)]
+        if not all(self.fits(seq, pts) for seq, pts in points):
+            return "inconsistent_native_pts"
+        # Single-row validation already checked these endpoints against each
+        # other. Commit them together only after all historical checks pass.
+        if m["freshness"] in ("fresh", "logged"):
+            self.references[row.kind] = row
+            for point in points:
+                i = bisect_left(self.points, point)
+                if i == len(self.points) or self.points[i] != point:
+                    self.points.insert(i, point)
+        return None
 
 
 def transition(a, b):
@@ -378,7 +461,7 @@ def warning_step(previous, row, m, anchor, reason):
     return step, row, m["updated_epoch"] if anchor is None else anchor
 
 
-def review_progress(raw, pending):
+def review_progress(raw, pending, supported):
     """A reviewed position bounds subsequent progress, never durable completion."""
     g, seq = raw.get("generation"), raw.get("sequence")
     reviewed, cutoff = raw.get("reviewed_epoch"), raw.get("cutoff_epoch")
@@ -400,7 +483,7 @@ def review_progress(raw, pending):
     result["baseline_sequence"] = start
     if reviewed <= max(prior["updated_epoch"], prior["epoch"] or 0) or seq <= start:
         return dict(result, step="no_advancement")
-    if pts is not None and prior.get("analysis_pts") is not None and pts <= prior["analysis_pts"]:
+    if pts is not None and not supported[g].fits(seq, pts):
         return dict(result, step="inconsistent")
     return dict(result, step="review_advance", progress_lower_bound=seq - start)
 
@@ -455,7 +538,7 @@ def replay(intervals):
         for offset, row in enumerate(rows):
             if row.kind in ("review", "sync") or "unavailable" in row.raw:
                 if row.kind == "review":
-                    event = review_progress(row.raw, pending)
+                    event = review_progress(row.raw, pending, supported)
                 elif row.kind == "sync":
                     event = synchronization(row.raw)
                 else:
@@ -479,18 +562,13 @@ def replay(intervals):
             m["restart_position"] = progress(restart, m, "last_sequence")
             prior = m
             reason = invalid(row, m)
+            if reason == "restart" and g in supported:
+                supported[g].note_restart(row, m)
             if not reason:
-                key = (row.kind, g, m["model"])
-                reference = supported.get(key)
-                if previous and previous.kind == row.kind and previous.status["generation"] == g and (
-                        previous.status["model"] == m["model"]):
-                    # A stale repeat can bridge polling continuity. Check its
-                    # capture movement too, without retaining it as fresh work.
-                    reference = previous
-                if reference:
-                    reason = incompatible(reference, row)
+                if g not in supported:
+                    supported[g] = GenerationEvidence()
+                reason = supported[g].observe(row, m, previous)
                 if not reason and m["freshness"] in ("fresh", "logged"):
-                    supported[key] = row
                     retain(pending, m)
             step, previous, anchor = warning_step(previous, row, m, anchor, reason)
             m["step"] = step
